@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const D = require('../app/src/main/assets/domain.js');
+const D = require('./legacy-domain.js');
 
 // One canonical fixture feeds both this suite and CatalogRulesTest (JVM) so the two PC
 // parsers cannot drift apart. All dates are strict ISO-8601 UTC: JS Date.parse and Kotlin

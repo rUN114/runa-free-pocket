@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const D = require('../app/src/main/assets/domain.js');
+const D = require('./legacy-domain.js');
 const now = Date.parse('2026-10-16T12:00:00Z');
 function game(overrides = {}) {
   return {id:'offer-1',namespace:'space-1',title:'Test Game',catalogNs:{mappings:[{pageSlug:'test-game'}]},

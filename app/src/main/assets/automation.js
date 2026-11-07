@@ -171,6 +171,8 @@ function runPocketTask(task) {
       if (fabItemOwnership === null) fabItemOwnership = await fabOwnership();
       if (fabItemOwnership.owned) { finish('result', {status: 'owned', fabOwnedTiers: fabItemOwnership.fabOwnedTiers}); return; }
       if (task.mode === 'check') { finish('result', {status: 'unowned'}); return; }
+      // Read the offer before asking for permission and again before using it.
+      if (requestedActions.has('product') && !permittedActions.has('product')) return;
       const current = D.parseFab(await json('/i/blades/free_content_blade'));
       if (!current.some(x => x.id === task.item.id)) { finish('result', {status: 'expired', message: '该素材已不在限时免费活动中'}); return; }
       const buy = buttons(scope).find(b => D.labels.fabBuy.test(label(b)));

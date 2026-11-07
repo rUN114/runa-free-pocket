@@ -13,6 +13,7 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
   storeCheckout=false,submitText='Place Order',fabProduct=false,permitActions=true,accountId='',meUid='user-a',fabTier='personal',selectedTier='Personal',checkoutTier='Personal',fabTierVerified=true,nativeSelect=false,selectedPrice='Free -100%',fabListing=null,topLevel=true,requiredConsent=false} = {}) {
   const messages = [], ticks = [], requests = [];
   let libraryPage = 0;
+  let promotionActive = true;
   const cta = element(ctaText);
   const h1 = element('Test Game');
   const licenseControl=element(nativeSelect ? 'Personal Free -100% Professional $99' : selectedTier + ' '+selectedPrice,
@@ -58,7 +59,7 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
     }},
     fetch:async request=>{
       requests.push(request);
-      if (request.includes('/blades/')) return {ok:true,json:async()=>({isLimitedFreeContent:true,blockContentType:'listings',
+      if (request.includes('/blades/')) return {ok:true,json:async()=>({isLimitedFreeContent:promotionActive,blockContentType:'listings',
         tiles:[{listing:{uid:'12345678-abcd-abcd-abcd-123456789012',title:'Test asset'}}]})};
       if (request.includes('/users/me')) return {ok:!fetchError,status:fetchError?401:200,json:async()=>({uid:meUid,displayName:'Test Fab'})};
       if (fabListing && request === '/i/listings/12345678-abcd-abcd-abcd-123456789012') return {ok:true,json:async()=>fabListing};
@@ -73,8 +74,23 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
   await ticks[0]();
   if (permitActions) { await ticks[0](); await ticks[0](); }
   return {messages,cta,submit,payment,licenseControl,tick:ticks[0],requests,showFabLibrary:()=>{libraryVisible=true;},
+    endPromotion:()=>{promotionActive=false;},
     permit:stage=>context.PocketStore.onmessage({data:JSON.stringify({type:'actionPermit',nonce:'test',stage})})};
 }
+
+test('Fab waits without rereading the offer and checks it again before opening checkout', async () => {
+  const result = await run({mode:'claim', category:'fab', fabProduct:true, accountId:'user-a', permitActions:false});
+  for (let i = 0; i < 9; i++) await result.tick();
+  const activityReads = () => result.requests.filter(url => url.includes('/blades/')).length;
+  assert.equal(activityReads(), 1);
+  assert.equal(result.cta.clicks, undefined);
+  result.endPromotion();
+  result.permit('product');
+  await result.tick();
+  assert.equal(activityReads(), 2);
+  assert.equal(result.cta.clicks, undefined);
+  assert.equal(result.messages.at(-1).status, 'expired');
+});
 
 test('claim actions wait for the native durable checkpoint before any click', async () => {
   const result=await run({mode:'claim',paymentText:'Total $0.00',permitActions:false});

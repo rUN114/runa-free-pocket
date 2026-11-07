@@ -20,7 +20,7 @@
 
 ## 运行资源与压缩
 
-- 三张插画：640px 宽，最近邻缩放保持像素轮廓，WebP quality 88、alphaQuality 100。
+- 三张插画：352px 宽，供 88dp 分类插画使用。最近邻缩放保持像素轮廓，WebP quality 88、alphaQuality 100。
 - 页面 Logo：192×192，WebP quality 90。
 - 安卓图标：432×432，WebP quality 94；由填充后的方形图生成。
 - RGB 使用高质量有损编码，透明通道保留，不能把缩放与重编码称为原图无损压缩。

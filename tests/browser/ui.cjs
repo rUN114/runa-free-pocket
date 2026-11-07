@@ -9,7 +9,9 @@ const server = http.createServer((request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
   if (pathname === '/domain.js') {
     response.setHeader('Content-Type','text/javascript');
-    response.end(fs.readFileSync(path.resolve(__dirname,'../../app/src/main/assets/domain.js'))); return;
+    const domain = fs.readFileSync(path.resolve(__dirname,'../../app/src/main/assets/domain.js'), 'utf8');
+    const legacyDomain = fs.readFileSync(path.resolve(__dirname,'../legacy-domain.js'), 'utf8');
+    response.end(domain + '\n' + legacyDomain); return;
   }
   const file = path.resolve(assets, '.' + pathname);
   if (!file.startsWith(assets + path.sep) || !fs.existsSync(file)) { response.writeHead(404); response.end(); return; }
