@@ -32,6 +32,13 @@ internal object BrowserPagePolicy {
         ""
     }
 
+    fun isFabSignIn(url: String): Boolean {
+        if (!canStartRequest(url)) return false
+        val uri = URI.create(url)
+        return (uri.host == "www.fab.com" && uri.path.trimEnd('/') == "/login") ||
+            (uri.host == "www.epicgames.com" && uri.path.startsWith("/id/"))
+    }
+
     fun networkCode(description: String, errorCode: Int): String =
         Regex("net::ERR_[A-Z_]+").find(description)?.value ?: "WebView $errorCode"
 

@@ -4,6 +4,7 @@ import kotlin.time.Duration.Companion.seconds
 
 import cn.run.freepocket.ClaimJournal
 import cn.run.freepocket.StoreMessagePolicy
+import cn.run.freepocket.data.LegacyCatalogState
 import cn.run.freepocket.data.PocketBackend
 import cn.run.freepocket.domain.CatalogRules
 import cn.run.freepocket.model.CatalogItem
@@ -55,6 +56,9 @@ internal class ClaimCoordinator(
     private var waitingToVerify = false
     private val journal get() = backend.journal
     val busy: Boolean get() = active != null || resettingAccount
+    val catalogueReadInProgress: Boolean
+        get() = !closed && !resettingAccount && journal?.running() != true && active?.forClaim == false &&
+            active?.mode in setOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB)
     var message = backend.initialMessage
         private set
     var epicError = ""
@@ -338,7 +342,9 @@ internal class ClaimCoordinator(
         }
         val script = backend.scriptSource() + "\nrunPocketTask(" + task.browserPayload(backend.country) + ");"
         onBrowserChanged(BrowserRequest(task.nonce, url, title, task.category, task.mode.wire, completed + 1, total, script,
-            autoRetryAllowed = task.mode in listOf(TaskMode.AUTH, TaskMode.DISCOVER, TaskMode.SYNC_FAB) && task.readRetry == 0))
+            autoRetryAllowed = task.mode in listOf(TaskMode.AUTH, TaskMode.DISCOVER, TaskMode.SYNC_FAB) && task.readRetry == 0,
+            backgroundRead = fab && !task.forClaim && journal?.running() != true &&
+                task.mode in listOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB)))
         message = "正在处理：$title"
     }
 
@@ -588,7 +594,12 @@ internal class ClaimCoordinator(
     private fun markSyncError(reason: String) {
         val category = active!!.category
         catalogue.store(catalogue.items().map { item ->
-            if (item.category == category) item.copy(status = if (item.status == Ownership.OWNED) item.status else Ownership.ERROR, cached = true, statusReason = reason) else item
+            when {
+                item.category != category -> item
+                LegacyCatalogState.canShowFabOwnership(item, backend.fabAccount) -> item.copy(cached = true)
+                else -> item.copy(status = if (item.status == Ownership.OWNED) item.status else Ownership.ERROR,
+                    cached = true, statusReason = reason)
+            }
         })
         completionNote = "拥有状态同步失败：$reason"
         if (category == Category.FAB) backend.fabAccount.put("error", reason) else epicError = reason
@@ -691,6 +702,13 @@ internal class ClaimCoordinator(
             tasks.add(syncTask(returnCategory))
             beginQueue()
         }
+    }
+
+    fun cancelCatalogueRead(): Boolean {
+        if (!catalogueReadInProgress) return false
+        clearWork()
+        message = ""
+        return true
     }
 
     private fun stop() {

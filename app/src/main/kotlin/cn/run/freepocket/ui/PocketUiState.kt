@@ -14,7 +14,8 @@ internal data class PocketUiState(
     val category: Category = Category.PC, val selected: Set<String> = emptySet(), val hideOwned: Boolean = false,
     val country: String = "CN", val fabTier: FabTier? = null, val message: String = "", val busy: Boolean = false,
     val epic: AccountUi = AccountUi(), val fab: AccountUi = AccountUi(), val history: List<ClaimRunUi> = emptyList(),
-    val journalError: String = "", val now: Long = System.currentTimeMillis()
+    val journalError: String = "", val now: Long = System.currentTimeMillis(),
+    val catalogueReadInProgress: Boolean = false
 )
 
 internal sealed interface PocketAction {

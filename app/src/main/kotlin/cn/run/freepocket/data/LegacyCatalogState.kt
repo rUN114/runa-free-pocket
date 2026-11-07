@@ -2,14 +2,22 @@ package cn.run.freepocket.data
 
 import cn.run.freepocket.domain.CatalogRules
 import cn.run.freepocket.model.Availability
+import cn.run.freepocket.model.CatalogItem
+import cn.run.freepocket.model.Category
 import cn.run.freepocket.model.Ownership
 import cn.run.freepocket.model.parseCatalogTime
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-/** Compatibility boundary for 1.x journal targets; they need no presentation fields or URLs. */
+/** Ownership rules for cached catalogue data and 1.x journal targets. */
 internal object LegacyCatalogState {
+    fun canShowFabOwnership(item: CatalogItem, account: JSONObject): Boolean =
+        item.category == Category.FAB && item.id.isNotBlank() && item.checkedAt != null &&
+            item.status in setOf(Ownership.OWNED, Ownership.UNOWNED) &&
+            account.optBoolean("connected") && !item.ownershipAccount.isNullOrBlank() &&
+            item.ownershipAccount == account.optString("accountId")
+
     fun claimableNow(item: JSONObject, now: Long): Boolean = try {
         CatalogRules.claimableNow(Ownership.fromWire(item.optString("status", "unknown")),
             Availability.fromWire(item.optString("availability", "active")),

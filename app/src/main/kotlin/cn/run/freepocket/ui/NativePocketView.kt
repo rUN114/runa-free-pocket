@@ -97,8 +97,8 @@ internal class NativePocketView(context: Context, private val onAction: (PocketA
             val count = if (state.updated.containsKey(category)) state.items.count { it.category == category }.toString() else "—"
             button.text = themed.getString(R.string.native_tab_count, category.label(themed), count)
             button.isSelected = category == state.category
-            button.isEnabled = !state.busy
-            button.alpha = if (state.busy) 0.45f else 1f
+            button.isEnabled = !state.busy || state.catalogueReadInProgress
+            button.alpha = if (button.isEnabled) 1f else 0.45f
             button.backgroundTintList = ColorStateList.valueOf(themed.getColor(if (button.isSelected) R.color.native_primary else R.color.native_surface_variant))
             button.setTextColor(themed.getColor(if (button.isSelected) R.color.native_on_primary else R.color.native_on_surface))
         }

@@ -39,8 +39,11 @@ internal class AndroidPocketBackend(context: Context) : PocketBackend {
                 val loaded = JSONArray(cache.getString("items", "[]")!!)
                 for (index in 0 until loaded.length()) {
                     val item = loaded.getJSONObject(index)
-                    CatalogItem.fromJson(item)
-                    item.put("status", "unknown").put("cached", true)
+                    val cachedItem = CatalogItem.fromJson(item)
+                    if (resetPending || !LegacyCatalogState.canShowFabOwnership(cachedItem, fabAccount)) {
+                        item.put("status", "unknown").remove("fabOwnedTiers")
+                    }
+                    item.put("cached", true)
                 }
                 items = loaded
                 updated = JSONObject(cache.getString("updated", "{}")!!)

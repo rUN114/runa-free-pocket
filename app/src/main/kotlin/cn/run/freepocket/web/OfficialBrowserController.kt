@@ -61,6 +61,7 @@ class OfficialBrowserController(
     private var diagnosticDialog: AlertDialog? = null
 
     val view: View get() = panel
+    val isForeground: Boolean get() = panel.visibility == View.VISIBLE
 
     init {
         panel.orientation = LinearLayout.VERTICAL
@@ -117,13 +118,15 @@ class OfficialBrowserController(
         readStatus.start(next.mode, SystemClock.uptimeMillis())
         status.text = readStatus.text
         address.text = BrowserPagePolicy.displayHost(next.url)
-        panel.visibility = View.VISIBLE
+        panel.visibility = if (next.backgroundRead) View.INVISIBLE else View.VISIBLE
         page.loadUrl(next.url)
         if (next.mode in setOf("discover", "syncFab")) {
             val token = generation
             val timeout = Runnable {
-                if (isCurrent(page, next.id, token) && readStatus.expire(SystemClock.uptimeMillis()))
+                if (isCurrent(page, next.id, token) && readStatus.expire(SystemClock.uptimeMillis())) {
                     status.text = readStatus.text
+                    revealBackgroundRead()
+                }
             }
             handler.postDelayed(timeout, 40000)
         }
@@ -135,10 +138,15 @@ class OfficialBrowserController(
         CookieManager.getInstance().flush()
     }
 
-    fun setStatus(message: String) {
-        if (closed) return
+    fun setStatus(message: String, requestId: String? = null) {
+        if (closed || (requestId != null && requestId != request?.id)) return
         readStatus.update(message)
         status.text = readStatus.text
+        if (message.isNotBlank()) revealBackgroundRead()
+    }
+
+    private fun revealBackgroundRead() {
+        if (request?.backgroundRead == true) panel.visibility = View.VISIBLE
     }
 
     /** The owner persists its pending-reset flag before calling this asynchronous cleanup. */
@@ -199,6 +207,7 @@ class OfficialBrowserController(
                 if (!isCurrent(page, id, token)) return
                 val navigationToken = ++navigation
                 address.text = BrowserPagePolicy.displayHost(url)
+                if (request?.backgroundRead == true && BrowserPagePolicy.isFabSignIn(url)) revealBackgroundRead()
                 handler.postDelayed({
                     if (isCurrent(page, id, token) && navigation == navigationToken && page.progress < 100 && readStatus.text.isEmpty())
                         setStatus(activity.getString(R.string.page_load_slow))

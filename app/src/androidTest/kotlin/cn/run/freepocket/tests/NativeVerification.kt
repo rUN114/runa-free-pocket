@@ -257,9 +257,37 @@ class NativeVerification : Instrumentation() {
             onMain { markers.count { it=="updated" }>=2 }
         }
         screenshot("browser-fixture.png")
+        onMain {
+            browser.show(BrowserRequest("fab-background", "https://www.fab.com/limited-time-free",
+                "后台同步诊断", Category.FAB, "syncFab", 1, 1, autoRetryAllowed = false, backgroundRead = true))
+            check(!browser.isForeground)
+            browser.setStatus("旧任务状态", "fixture-nonce")
+            check(!browser.isForeground)
+            val web = views(browser.view).filterIsInstance<WebView>().single()
+            web.stopLoading()
+            web.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                    val html = """<html><body><script>
+                        setTimeout(()=>PocketStore.postMessage(JSON.stringify({nonce:'fab-background',marker:'background-read'})),50);
+                        </script></body></html>"""
+                    return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html.toByteArray()))
+                }
+            }
+            web.loadUrl("https://www.fab.com/background-fixture")
+        }
+        await(10000, "Fab background read did not execute while hidden") {
+            onMain { markers.contains("background-read") }
+        }
+        onMain {
+            check(!browser.isForeground)
+            val web = views(browser.view).filterIsInstance<WebView>().single()
+            browser.setStatus("需要用户处理", "fab-background")
+            check(browser.isForeground && views(browser.view).filterIsInstance<WebView>().single() === web)
+        }
         onMain { browser.hide(); check(views(browser.view).none { it is WebView }); browser.close(); host.finish() }
         write("browser-fixture.json",JSONObject().put("fixtureOnly",true).put("windowOpenRouted",true)
-            .put("staleNonceRejected",true).put("updatedScriptInChildFrame",true).put("ordersRequested",0).toString())
+            .put("staleNonceRejected",true).put("updatedScriptInChildFrame",true)
+            .put("fabBackgroundReadVerified",true).put("ordersRequested",0).toString())
     }
 
     private fun timeoutFixture() {

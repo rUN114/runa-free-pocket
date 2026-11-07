@@ -30,8 +30,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val state: StateFlow<PocketUiState> = mutableState.asStateFlow()
     private val mutableBrowser = MutableStateFlow<BrowserRequest?>(null)
     val browser: StateFlow<BrowserRequest?> = mutableBrowser.asStateFlow()
-    private val mutableBrowserStatus = MutableStateFlow("")
-    val browserStatus: StateFlow<String> = mutableBrowserStatus.asStateFlow()
+    private val mutableBrowserStatus = MutableStateFlow<Pair<String, String>?>(null)
+    val browserStatus: StateFlow<Pair<String, String>?> = mutableBrowserStatus.asStateFlow()
     private val mutableClearSession = MutableStateFlow(false)
     val clearSession: StateFlow<Boolean> = mutableClearSession.asStateFlow()
     private var backend: PocketBackend? = null
@@ -60,9 +60,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             backend = data
             val engine = ClaimCoordinator(data, viewModelScope, ::publish,
                 { request ->
-                    if (request?.id != mutableBrowser.value?.id) mutableBrowserStatus.value = ""
+                    if (request?.id != mutableBrowser.value?.id) mutableBrowserStatus.value = null
                     mutableBrowser.value = request
-                }, { mutableBrowserStatus.value = it }, { mutableClearSession.value = true })
+                }, { message -> mutableBrowserStatus.value = mutableBrowser.value?.id?.let { it to message } },
+                { mutableClearSession.value = true })
             coordinator = engine
             publish()
             engine.start()
@@ -93,7 +94,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             return
         }
         val data = checkNotNull(backend)
-        if (engine.busy) return
+        if (engine.busy && (action !is PocketAction.CategoryChanged || action.category == category ||
+                !engine.cancelCatalogueRead())) return
         when (action) {
             is PocketAction.CategoryChanged -> {
                 category = action.category
@@ -152,7 +154,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             data.fabAccount.optLong("checkedAt"), data.fabAccount.optString("error"))
         mutableState.value = PocketUiState(items, updated, category, selected.toSet(), hideOwned, data.country,
             data.fabTier.takeIf { it.isNotEmpty() }?.let(FabTier::fromWire), engine?.message ?: data.initialMessage,
-            engine?.busy ?: false, epic, fab, history(data), data.journalError, now)
+            engine?.busy ?: false, epic, fab, history(data), data.journalError, now,
+            catalogueReadInProgress = engine?.catalogueReadInProgress == true)
     }
 
     private fun history(data: PocketBackend): List<ClaimRunUi> {

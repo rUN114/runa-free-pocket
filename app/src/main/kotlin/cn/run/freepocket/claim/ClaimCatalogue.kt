@@ -1,6 +1,7 @@
 package cn.run.freepocket.claim
 
 import cn.run.freepocket.data.PocketBackend
+import cn.run.freepocket.data.LegacyCatalogState
 import cn.run.freepocket.domain.CatalogRules
 import cn.run.freepocket.model.CatalogItem
 import cn.run.freepocket.model.Category
@@ -22,8 +23,18 @@ internal class ClaimCatalogue(private val backend: PocketBackend) {
                 throw JSONException("商品地址不属于官方商城")
             }
         }
-        store(items().filter { it.category != category } + fresh.distinctBy { it.key }
-            .map { it.copy(status = Ownership.UNKNOWN, fabOwnedTiers = emptySet()) })
+        val previousItems = items()
+        val previousFab = if (category == Category.FAB && !backend.resetPending) {
+            previousItems.filter { LegacyCatalogState.canShowFabOwnership(it, backend.fabAccount) }.associateBy { it.key }
+        } else emptyMap()
+        val updatedItems = fresh.distinctBy { it.key }.map { item ->
+            val previous = previousFab[item.key]?.takeIf { it.id == item.id }
+            if (previous == null) item.copy(status = Ownership.UNKNOWN, fabOwnedTiers = emptySet())
+            else item.copy(status = previous.status, checkedAt = previous.checkedAt, cached = true,
+                statusReason = previous.statusReason, ownershipAccount = previous.ownershipAccount,
+                fabOwnedTiers = previous.fabOwnedTiers)
+        }
+        store(previousItems.filter { it.category != category } + updatedItems)
         backend.saveCache()
     }
 
