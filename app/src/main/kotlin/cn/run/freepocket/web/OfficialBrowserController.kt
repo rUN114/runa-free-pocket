@@ -2,11 +2,14 @@ package cn.run.freepocket.web
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
@@ -49,6 +52,7 @@ class OfficialBrowserController(
     private val status = TextView(activity)
     private val address = TextView(activity)
     private val retry: Button
+    private val systemBrowser: Button
     private var webView: WebView? = null
     private var request: BrowserRequest? = null
     private var scriptHandler: ScriptHandler? = null
@@ -61,6 +65,7 @@ class OfficialBrowserController(
     private var diagnosticDialog: AlertDialog? = null
 
     val view: View get() = panel
+    val isForeground: Boolean get() = panel.visibility == View.VISIBLE
 
     init {
         panel.orientation = LinearLayout.VERTICAL
@@ -85,6 +90,18 @@ class OfficialBrowserController(
         panel.addView(controls)
         val diagnostics = LinearLayout(activity)
         addButton(diagnostics, R.string.network_diagnostics) { diagnose() }
+        systemBrowser = addButton(diagnostics, R.string.open_system_browser) {
+            val current = request ?: return@addButton
+            if (current.mode !in setOf("browse", "check", "claim")) return@addButton
+            val url = current.url
+            if (!BrowserPagePolicy.canStartRequest(url)) return@addButton
+            try {
+                onBack()
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: ActivityNotFoundException) {
+                android.widget.Toast.makeText(activity, R.string.system_browser_missing, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         panel.addView(diagnostics)
     }
 
@@ -108,6 +125,7 @@ class OfficialBrowserController(
         }
         disposePage(clearCache = false)
         request = next
+        systemBrowser.visibility = if (next.mode in setOf("browse", "check", "claim")) View.VISIBLE else View.GONE
         retried = false
         val page = createPage(next.id, generation) ?: return
         webView = page
@@ -117,13 +135,15 @@ class OfficialBrowserController(
         readStatus.start(next.mode, SystemClock.uptimeMillis())
         status.text = readStatus.text
         address.text = BrowserPagePolicy.displayHost(next.url)
-        panel.visibility = View.VISIBLE
+        panel.visibility = if (next.backgroundRead) View.INVISIBLE else View.VISIBLE
         page.loadUrl(next.url)
-        if (next.mode in setOf("discover", "syncFab")) {
+        if (next.mode in setOf("discover", "syncFab", "check")) {
             val token = generation
             val timeout = Runnable {
-                if (isCurrent(page, next.id, token) && readStatus.expire(SystemClock.uptimeMillis()))
+                if (isCurrent(page, next.id, token) && readStatus.expire(SystemClock.uptimeMillis())) {
                     status.text = readStatus.text
+                    revealBackgroundRead()
+                }
             }
             handler.postDelayed(timeout, 40000)
         }
@@ -135,10 +155,15 @@ class OfficialBrowserController(
         CookieManager.getInstance().flush()
     }
 
-    fun setStatus(message: String) {
-        if (closed) return
+    fun setStatus(message: String, requestId: String? = null) {
+        if (closed || (requestId != null && requestId != request?.id)) return
         readStatus.update(message)
         status.text = readStatus.text
+        if (message.isNotBlank()) revealBackgroundRead()
+    }
+
+    private fun revealBackgroundRead() {
+        if (request?.backgroundRead == true) panel.visibility = View.VISIBLE
     }
 
     /** The owner persists its pending-reset flag before calling this asynchronous cleanup. */
@@ -199,6 +224,7 @@ class OfficialBrowserController(
                 if (!isCurrent(page, id, token)) return
                 val navigationToken = ++navigation
                 address.text = BrowserPagePolicy.displayHost(url)
+                if (request?.backgroundRead == true && BrowserPagePolicy.isFabSignIn(url)) revealBackgroundRead()
                 handler.postDelayed({
                     if (isCurrent(page, id, token) && navigation == navigationToken && page.progress < 100 && readStatus.text.isEmpty())
                         setStatus(activity.getString(R.string.page_load_slow))

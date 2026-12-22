@@ -11,5 +11,6 @@ data class BrowserRequest(
     val position: Int,
     val total: Int,
     val script: String? = null,
-    val autoRetryAllowed: Boolean
+    val autoRetryAllowed: Boolean,
+    val backgroundRead: Boolean = false
 )

@@ -1,7 +1,3 @@
-// Native migration note: parsePc/applyOwnership are retained as legacy regression
-// references; production PC parsing and ownership decisions live in CatalogRules.kt.
-// zeroTotal is a compatibility wrapper for legacy tests. Official checkout calls
-// totalState and zeroFreeCheckout below; do not change only zeroTotal to alter checkout.
 (function (root) {
   'use strict';
   function array(value, label) {
@@ -22,54 +18,8 @@
       return url.protocol === 'https:' && official ? url.href : '';
     } catch { return ''; }
   }
-  function optimizedImageUrl(value, width, height) {
-    const safe = imageUrl(value);
-    if (!safe) return '';
-    const url = new URL(safe);
-    // Epic's public image CDN supports server-side thumbnails; preserve signed/other-provider URLs.
-    if (url.hostname === 'cdn1.epicgames.com' && !url.search) {
-      url.searchParams.set('resize', '1');
-      url.searchParams.set('w', String(width));
-      if (height) url.searchParams.set('h', String(height));
-      url.searchParams.set('quality', 'medium');
-    }
-    return url.href;
-  }
-  function coverUrl(value) { return optimizedImageUrl(value, 720, 405); }
-  function previewUrl(value) { return optimizedImageUrl(value, 960); }
-  function epicMedia(images = []) {
-    const wide = images.find(image => ['OfferImageWide', 'DieselStoreFrontWide', 'DieselGameBox'].includes(image.type));
-    const cover = imageUrl(wide?.url) || images.map(image => imageUrl(image.url)).find(Boolean) || '';
-    const screenshots = images.filter(image => ['featuredMedia', 'GalleryImage', 'Screenshot'].includes(image.type))
-      .map(image => imageUrl(image.url)).filter(Boolean);
-    return {cover, screenshots: [...new Set(screenshots)]};
-  }
   function plainText(value) {
     return typeof value === 'string' ? value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 3000) : '';
-  }
-  // Legacy Web-UI regression oracle. Native production PC discovery uses CatalogRules.parsePc.
-  function parsePc(data, now = Date.now()) {
-    const items = array(data?.data?.Catalog?.searchStore?.elements, 'Epic 活动');
-    return items.flatMap(item => {
-      const promotions = [...(item.promotions?.promotionalOffers || []), ...(item.promotions?.upcomingPromotionalOffers || [])]
-        .flatMap(group => group.promotionalOffers || []).filter(p =>
-          p.discountSetting?.discountPercentage === 0 && Number.isFinite(Date.parse(p.startDate)) && now < Date.parse(p.endDate))
-        .sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate));
-      const promotion = promotions.find(p => Date.parse(p.startDate) <= now) || promotions[0];
-      if (!promotion) return [];
-      const upcoming = Date.parse(promotion.startDate) > now;
-      if (!upcoming && item.price?.totalPrice?.discountPrice !== 0) return [];
-      const slug = item.offerMappings?.find(m => m.pageType === 'productHome')?.pageSlug ||
-        item.catalogNs?.mappings?.[0]?.pageSlug || item.productSlug || item.urlSlug;
-      if (!slug || !item.id || !item.namespace || !item.title) return [];
-      return [{key: 'pc:' + item.namespace + ':' + item.id, category: 'pc', title: item.title,
-        url: productUrl(slug), id: item.id, namespace: item.namespace, start: promotion.startDate, end: promotion.endDate,
-        availability: upcoming ? 'upcoming' : 'active', status: 'unknown',
-        catalogItems: (item.items || []).filter(entry => entry.id && entry.namespace)
-          .map(entry => ({id: entry.id, namespace: entry.namespace})),
-        originalPrice: item.price?.totalPrice?.fmtPrice?.originalPrice || '', description: plainText(item.description),
-        publisher: item.seller?.name || '', ...epicMedia(item.keyImages)}];
-    });
   }
   function parseMobile(data, now = Date.now()) {
     return array(data?.data, '安卓活动').filter(s => s.type === 'freeGame').flatMap(section =>
@@ -114,31 +64,6 @@
     return {cover: images[0] || '', screenshots: [...new Set(images)],
       description: plainText(listing.description), publisher: listing.user?.sellerName || '', originalPrice: ''};
   }
-  // Legacy Web-UI oracle; current native inventory decisions use CatalogRules.applyOwnership.
-  function applyOwnership(items, snapshot, fresh = true, category = null) {
-    if (!snapshot?.accountId || !Number.isFinite(snapshot.checkedAt)) throw new Error('账号库存身份或同步时间缺失');
-    const owned = new Set(array(snapshot.owned, '账号库存').map(entry => entry.namespace + ':' + entry.id));
-    const checks = new Map(array(snapshot.checks || [], '商品拥有权限').map(entry => [entry.namespace + ':' + entry.id, entry.owned]));
-    for (const [id, hasItem] of checks) if (hasItem === true) owned.add(id);
-    return items.map(item => {
-      if (item.category === 'fab' || (category && item.category !== category)) return item;
-      const ids = item.catalogItems || [];
-      if (!ids.length) return {...item, status: 'unknown', statusReason: '该商品暂时无法匹配账号库存，请查看官方商品页面'};
-      const matches = ids.filter(entry => owned.has(entry.namespace + ':' + entry.id)).length;
-      const hasAll = matches === ids.length;
-      let status = 'unknown';
-      if (hasAll) status = 'owned';
-      const fullyChecked = ids.every(entry => owned.has(entry.namespace + ':' + entry.id) || checks.get(entry.namespace + ':' + entry.id) === false);
-      if (!hasAll && fresh && fullyChecked) status = matches ? 'partial' : 'unowned';
-      let reason = '等待重新同步';
-      if (hasAll) reason = '账号拥有凭证已确认';
-      else if (fresh && fullyChecked) reason = matches ? '组合商品中仅部分已拥有' : '官方商品拥有权限查询确认未拥有';
-      else if (fresh) reason = '直接凭证未匹配，仍需查询该版本的商品拥有权限';
-      return {...item, status,
-        ownershipAccount: snapshot.accountId, checkedAt: snapshot.checkedAt, cached: !fresh,
-        statusReason: reason};
-    });
-  }
   // Order totals and explicit free-checkout amounts are checked separately; savings are not totals.
   function moneyValue(text, requireCurrency = false) {
     const amount = text.match(/^(?:(USD|EUR|GBP|CNY|HKD|JPY|RMB|US\$|HK\$|CN¥|[$€£¥￥])\s*)?([0-9]+(?:[.,][0-9]{1,2})?)(?:\s*(USD|EUR|GBP|CNY|HKD|JPY|RMB|[$€£¥￥]))?$/i);
@@ -161,13 +86,6 @@
     if (amount === null) return 'unreadable';
     return amount === 0 ? 'zero' : 'nonzero';
   }
-  // Legacy tri-state wrapper retained for regression tests; checkout adapter calls totalState.
-  function zeroTotal(text, productTitle = '') {
-    const state = totalState(text, productTitle);
-    if (state === 'zero') return true;
-    if (state === 'nonzero') return false;
-    return null;
-  }
   function fabCheckoutTier(text) {
     const tiers = [];
     for (const line of String(text).split(/\r?\n/)) {
@@ -187,8 +105,38 @@
     const amount = moneyValue(prices[0], true);
     return amount === null ? null : amount === 0;
   }
+  function singleEpicOrder(text, productTitle, accountName = '') {
+    const title = (productTitle || '').trim().replace(/\s+/g, ' ');
+    let summary = String(text);
+    // The verified Epic checkout adds its own header, identity and standard checkout terms.
+    // Do not drop arbitrary text, game names or amounts.
+    if (accountName) {
+      summary = summary.replace(/By selecting [‘'’]Add to library[‘'’],\s*you certify that you are over 18,\s*are authorized to use this payment method,\s*and agree to the\s*End User License Agreement\s*\./g, '');
+    }
+    const lines = summary.split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' ')).filter(Boolean);
+    // Checkout includes the account's first-character avatar immediately before its full display name.
+    const accountIndex = accountName ? lines.indexOf(accountName) : -1;
+    if (accountIndex > 0 && lines[accountIndex - 1] === Array.from(accountName)[0]) lines.splice(accountIndex - 1, 1);
+    if (!title || lines.filter(line => line === title).length !== 1) return false;
+    const totalLabel = /^(?:(?:order|grand)\s+)?(?:total\b|总计|合计|總計)\s*[:：]?\s*(.*)$/i;
+    const freeMessage = /^(?:This is free\. Add it to your library to get started\.|这是免费的[。.]\s*将其添加到您的游戏库即可开始[。.]|此内容免费[。.]\s*添加到游戏库即可开始[。.])$/i;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line === title || labels.submitOrder.test(line) || freeMessage.test(line)) continue;
+      if (accountName && (line === accountName || /^(?:Checkout|Payment by Epic Games|Close|Notifications(?: \(F8\))?)$/.test(line))) continue;
+      const total = line.match(totalLabel);
+      if (total) {
+        if (moneyValue(total[1] || lines[++i] || '') === 0) continue;
+        return false;
+      }
+      if (moneyValue(line, true) === 0) continue;
+      return false;
+    }
+    return true;
+  }
   function availabilityAt(item, now = Date.now()) {
     if (item.end && promotionTime(item.end) <= now) return 'expired';
+    if (typeof item.key === 'string' && item.key.startsWith('teaser:')) return 'upcoming';
     if (item.start) return promotionTime(item.start) > now ? 'upcoming' : 'active';
     return item.availability || 'active';
   }
@@ -220,7 +168,7 @@
     receiptThanks: /thanks for your order[.!]?/i,
     continueBrowsing: /^continue browsing$/i
   };
-  const api = {fabTier, labels, parsePc, parseMobile, parseFab, fabDetail, applyOwnership, imageUrl, coverUrl, previewUrl, promotionTime, availabilityAt, totalState, zeroTotal, zeroFreeCheckout, fabCheckoutTier, queue};
+  const api = {fabTier, labels, parseMobile, parseFab, fabDetail, imageUrl, promotionTime, availabilityAt, totalState, zeroFreeCheckout, singleEpicOrder, fabCheckoutTier, queue};
   if (typeof module !== 'undefined') module.exports = api;
   root.PocketDomain = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

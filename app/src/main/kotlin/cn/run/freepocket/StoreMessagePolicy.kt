@@ -24,6 +24,7 @@ internal object StoreMessagePolicy {
                 "submit" -> checkout
                 else -> false
             }
+            "vaultCheckout" -> category == "pc" && mode == "claim" && productPage
             "licenseInvalidated" -> category == "fab" && mode == "claim" && productPage
             "authorized" -> category != "fab" && mode == "auth" && main && origin == EPIC
             "authenticated" -> category == "fab" && mode == "auth" && productPage

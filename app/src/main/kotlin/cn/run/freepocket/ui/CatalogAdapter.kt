@@ -153,7 +153,7 @@ internal class CatalogAdapter(
             else -> R.color.native_on_surface_variant
         }))
         deadline.text = row.deadline
-        checked.text = item.checkedAt?.let { context.getString(
+        checked.text = if (item.status == Ownership.ERROR || (item.status == Ownership.UNKNOWN && item.checkedAt == null)) item.statusReason else item.checkedAt?.let { context.getString(
             if (item.cached) R.string.native_last_sync else R.string.native_checked, localTime(it)) } ?: ""
         checked.showWhen(checked.text.isNotEmpty())
         root.backgroundTintList = ColorStateList.valueOf(context.getColor(if (row.selected) R.color.native_surface_variant else R.color.native_surface))

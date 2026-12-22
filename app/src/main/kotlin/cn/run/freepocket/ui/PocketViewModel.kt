@@ -30,8 +30,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val state: StateFlow<PocketUiState> = mutableState.asStateFlow()
     private val mutableBrowser = MutableStateFlow<BrowserRequest?>(null)
     val browser: StateFlow<BrowserRequest?> = mutableBrowser.asStateFlow()
-    private val mutableBrowserStatus = MutableStateFlow("")
-    val browserStatus: StateFlow<String> = mutableBrowserStatus.asStateFlow()
+    private val mutableBrowserStatus = MutableStateFlow<Pair<String, String>?>(null)
+    val browserStatus: StateFlow<Pair<String, String>?> = mutableBrowserStatus.asStateFlow()
     private val mutableClearSession = MutableStateFlow(false)
     val clearSession: StateFlow<Boolean> = mutableClearSession.asStateFlow()
     private var backend: PocketBackend? = null
@@ -60,9 +60,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             backend = data
             val engine = ClaimCoordinator(data, viewModelScope, ::publish,
                 { request ->
-                    if (request?.id != mutableBrowser.value?.id) mutableBrowserStatus.value = ""
+                    if (request?.id != mutableBrowser.value?.id) mutableBrowserStatus.value = null
                     mutableBrowser.value = request
-                }, { mutableBrowserStatus.value = it }, { mutableClearSession.value = true })
+                }, { message -> mutableBrowserStatus.value = mutableBrowser.value?.id?.let { it to message } },
+                { mutableClearSession.value = true })
             coordinator = engine
             publish()
             engine.start()
@@ -93,7 +94,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             return
         }
         val data = checkNotNull(backend)
-        if (engine.busy) return
+        if (engine.busy && (action !is PocketAction.CategoryChanged || action.category == category ||
+                !engine.cancelCatalogueRead())) return
         when (action) {
             is PocketAction.CategoryChanged -> {
                 category = action.category
@@ -101,7 +103,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 publish()
                 val last = data.updated.optLong(category.wire)
                 if (last == 0L || System.currentTimeMillis() - last >= 300000) send("refresh")
-                else if (account(category).connected && currentItems().any { it.status.wire == "unknown" || it.cached }) send("check")
+                else if (account(category).connected && currentItems().any {
+                    !it.isTeaser && (it.status.wire == "unknown" || it.cached)
+                }) send(if (category == Category.PC) "refresh" else "check")
             }
             is PocketAction.ItemSelected -> {
                 if (action.selected && currentItems().any { it.key == action.key && CatalogRules.claimableNow(it, System.currentTimeMillis()) }) selected.add(action.key)
@@ -122,6 +126,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             PocketAction.ResumeBatch -> engine.command(JSONObject().put("action", "resumeBatch"))
             is PocketAction.ResumeFabCheckout -> engine.command(JSONObject().put("action", "resumeBatch")
                 .put("confirmFabCheckoutRunId", action.runId))
+            is PocketAction.ResumeVaultCheckout -> engine.command(JSONObject().put("action", "resumeBatch")
+                .put("confirmVaultCheckoutRunId", action.runId))
             is PocketAction.Connect -> send("login", action.category)
             is PocketAction.SwitchAccount -> { selected.clear(); send("switchAccount", action.category) }
             is PocketAction.Logout -> { selected.clear(); send("logout", action.category) }
@@ -152,7 +158,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             data.fabAccount.optLong("checkedAt"), data.fabAccount.optString("error"))
         mutableState.value = PocketUiState(items, updated, category, selected.toSet(), hideOwned, data.country,
             data.fabTier.takeIf { it.isNotEmpty() }?.let(FabTier::fromWire), engine?.message ?: data.initialMessage,
-            engine?.busy ?: false, epic, fab, history(data), data.journalError, now)
+            engine?.busy ?: false, epic, fab, history(data), data.journalError, now,
+            catalogueReadInProgress = engine?.catalogueReadInProgress == true)
     }
 
     private fun history(data: PocketBackend): List<ClaimRunUi> {
@@ -174,7 +181,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         item.getString("status"), item.optString("reason"))
                 }, errors.keys().asSequence().associateWith { errors.getString(it) },
                 run.optString("fabTier").takeIf { it.isNotEmpty() }?.let(FabTier::fromWire),
-                fabCheckoutRecoverable = index == 0 && journal.hasFabCheckoutToResume())
+                fabCheckoutRecoverable = index == 0 && journal.hasFabCheckoutToResume(),
+                vaultCheckoutRecoverable = index == 0 && journal.hasVaultCheckoutToResume(
+                    (0 until data.items.length()).map { CatalogItem.fromJson(data.items.getJSONObject(it)) }
+                        .filter { it.vault && !it.isTeaser }.map { it.key }.toSet()))
         }
     }
 
@@ -183,7 +193,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val data = backend ?: return
         if (engine.busy || mutableBrowser.value != null || !visible) return
         val last = data.updated.optLong(category.wire)
-        if (last > 0 && System.currentTimeMillis() - last >= 300000) send("refresh")
+        val now = System.currentTimeMillis()
+        val rotationDue = currentItems().any { item ->
+            val boundary = if (item.isTeaser) item.start else item.end
+            boundary != null && last < boundary && boundary <= now
+        }
+        if (last > 0 && (rotationDue || now - last >= 300000)) send("refresh")
     }
     fun webMessage(data: JSONObject, origin: String, main: Boolean, reply: (JSONObject) -> Unit) = coordinator?.onWebMessage(data, origin, main, reply)
     fun navigation(url: String) { coordinator?.onNavigation(url) }

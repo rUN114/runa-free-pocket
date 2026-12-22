@@ -21,6 +21,110 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClaimCoordinatorTest {
+    @Test fun epicCheckoutCannotSkipProductPermit() = runTest {
+        val f = Fixture(this)
+        f.beginClaim()
+        val replies = mutableListOf<JSONObject>()
+        f.coordinator.onWebMessage(f.actionReady().put("stage", "submit").put("path", "/checkout"), STORE, false, replies::add)
+        assertTrue(replies.isEmpty())
+        assertFalse(f.backend.journal.entry(KEY)!!.optBoolean("submitAuthorized"))
+        f.coordinator.close()
+    }
+
+    @Test fun pageLibraryLabelAfterProductNeedsNewAccountEvidence() = runTest {
+        val f = Fixture(this)
+        f.beginClaim()
+        f.coordinator.onWebMessage(f.actionReady(), STORE, true) {}
+        val reads = f.backend.epic.reads
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id)
+            .put("type", "result").put("status", "owned"), STORE, true) {}
+        runCurrent()
+        assertTrue(f.backend.epic.reads > reads)
+        assertEquals("uncertain", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertEquals(1, JSONObject(f.backend.journal.serialize()).getJSONObject("reservations").length())
+        f.coordinator.close()
+    }
+
+    @Test fun revealedVaultUsesExactProductPageAndNeverTheSharedEntitlement() = runTest {
+        val f = Fixture(this)
+        f.backend.vault = true
+        f.coordinator.command(claimCommand())
+        runCurrent()
+        assertEquals(0, f.backend.epic.reads)
+        assertEquals("check", f.browser!!.mode)
+        assertEquals(item().url, f.browser!!.url)
+        f.coordinator.onWebMessage(f.vaultResult("unowned"), STORE, true) {}
+        assertEquals("claim", f.browser!!.mode)
+        val replies = mutableListOf<JSONObject>()
+        f.coordinator.onWebMessage(f.vaultAction("product"), STORE, true, replies::add)
+        f.coordinator.onWebMessage(f.vaultAction("submit").put("path", "/checkout").put("checkoutDigest", CHECKOUT_DIGEST), STORE, false, replies::add)
+        assertEquals(listOf("product"), replies.map { it.getString("stage") })
+        f.coordinator.onWebMessage(f.vaultAction("product").put("type", "vaultCheckout").put("checkoutDigest", CHECKOUT_DIGEST), STORE, true) {}
+        f.coordinator.onWebMessage(f.vaultAction("submit").put("path", "/checkout").put("checkoutDigest", CHECKOUT_DIGEST), STORE, false, replies::add)
+        assertEquals(listOf("product", "submit"), replies.map { it.getString("stage") })
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id).put("type", "checkoutComplete"), STORE, true) {}
+        assertEquals("check", f.browser!!.mode)
+        f.coordinator.onWebMessage(f.vaultResult("unowned"), STORE, true) {}
+        assertEquals("uncertain", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertEquals("unknown", f.backend.items.getJSONObject(0).getString("status"))
+        advanceTimeBy(3001)
+        runCurrent()
+        assertEquals("check", f.browser!!.mode)
+        f.coordinator.onWebMessage(f.vaultResult("owned"), STORE, true) {}
+        assertEquals("claimed", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertEquals("owned", f.backend.items.getJSONObject(0).getString("status"))
+        assertEquals(0, JSONObject(f.backend.journal.serialize()).getJSONObject("reservations").length())
+        f.coordinator.close()
+    }
+
+    @Test fun vaultStartupSyncsInBackgroundAndDisplaysConfirmedOwnership() = runTest {
+        val f = Fixture(this)
+        f.backend.vault = true
+        f.coordinator.start()
+        runCurrent()
+        assertEquals("check", f.browser!!.mode)
+        assertTrue(f.browser!!.backgroundRead)
+        assertEquals(0, f.backend.epic.reads)
+        f.coordinator.onWebMessage(f.vaultResult("owned"), STORE, true) {}
+        assertFalse(f.coordinator.busy)
+        assertNull(f.browser)
+        assertEquals("owned", f.backend.items.getJSONObject(0).getString("status"))
+        assertEquals(VAULT_SKU, f.backend.items.getJSONObject(0).getString("vaultSku"))
+        f.coordinator.command(claimCommand())
+        runCurrent()
+        assertEquals("check", f.browser!!.mode)
+        f.coordinator.onWebMessage(f.vaultResult("owned"), STORE, true) {}
+        assertEquals("owned", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertNull(f.browser)
+        f.coordinator.close()
+    }
+
+    @Test fun vaultRejectsUnboundPageResultAndMismatchedSubmit() = runTest {
+        val f = Fixture(this)
+        f.backend.vault = true
+        f.coordinator.command(claimCommand())
+        runCurrent()
+        f.coordinator.onWebMessage(f.vaultResult("owned").put("accountId", "different"), STORE, true) {}
+        assertTrue(f.backend.journal.current()!!.getJSONObject("errors").has("pc"))
+        assertEquals("error", f.backend.items.getJSONObject(0).getString("status"))
+        f.coordinator.command(claimCommand())
+        runCurrent()
+        f.coordinator.onWebMessage(f.vaultResult("unowned"), STORE, true) {}
+        val replies = mutableListOf<JSONObject>()
+        f.coordinator.onWebMessage(f.vaultAction("product"), STORE, true, replies::add)
+        f.coordinator.onWebMessage(f.vaultAction("submit").put("path", "/checkout").put("vaultSku", "incorrect"), STORE, false, replies::add)
+        assertEquals(listOf("product"), replies.map { it.getString("stage") })
+        assertEquals("uncertain", f.backend.journal.entry(KEY)!!.getString("status"))
+        f.coordinator.close()
+    }
+
+    @Test fun unsupportedRegionShowsFeedbackWithoutChangingCountry() = runTest {
+        val f = Fixture(this)
+        f.coordinator.command(JSONObject().put("action", "country").put("country", "ZZ"))
+        assertEquals("CN", f.backend.country)
+        assertTrue(f.coordinator.message.contains("不支持"))
+        f.coordinator.close()
+    }
     @Test fun initialBrowserPresentationDoesNotMasqueradeAsAWebResponse() = runTest {
         val backend = FakeBackend()
         val statuses = mutableListOf<String>()
@@ -280,6 +384,10 @@ class ClaimCoordinatorTest {
             assertEquals("Selected unowned item should reach its official claim page", "claim", browser?.mode)
         }
         fun actionReady(): JSONObject = JSONObject().put("nonce", browser!!.id).put("type", "actionReady").put("stage", "product")
+        fun vaultResult(status: String): JSONObject = JSONObject().put("nonce", browser!!.id).put("type", "result")
+            .put("status", status).put("vaultSku", VAULT_SKU).put("accountId", backend.epic.accountId())
+        fun vaultAction(stage: String): JSONObject = actionReady().put("stage", stage)
+            .put("vaultSku", VAULT_SKU).put("accountId", backend.epic.accountId())
     }
 
     private class FakeBackend : PocketBackend {
@@ -295,10 +403,12 @@ class ClaimCoordinatorTest {
         override val epic = FakeEpic()
         var canSave = true
         var fetches = 0
+        var vault = false
         override suspend fun fetchPcPromotions(country: String): String {
             fetches++
             return JSONObject().put("data", JSONObject().put("Catalog", JSONObject().put("searchStore", JSONObject().put("elements", JSONArray().put(
             JSONObject().put("id", "offer").put("namespace", "ns").put("title", "Game").put("productSlug", "game")
+                .put("urlSlug", if (vault) "holidaysale-mysterygame4-2026" else "game")
                 .put("items", JSONArray().put(JSONObject().put("namespace", "ns").put("id", "entitlement")))
                 .put("price", JSONObject().put("totalPrice", JSONObject().put("discountPrice", 0)))
                 .put("promotions", JSONObject().put("promotionalOffers", JSONArray().put(JSONObject().put("promotionalOffers", JSONArray().put(JSONObject()
@@ -335,6 +445,8 @@ class ClaimCoordinatorTest {
     companion object {
         private const val STORE = "https://store.epicgames.com"
         private const val KEY = "pc:ns:offer"
+        private const val VAULT_SKU = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        private val CHECKOUT_DIGEST = "c".repeat(64)
         private fun claimCommand() = JSONObject().put("action", "claim").put("category", "pc").put("keys", JSONArray().put(KEY))
         private fun item() = CatalogItem(KEY, Category.PC, "Game", "$STORE/en-US/p/game", id = "offer", namespace = "ns",
             status = Ownership.UNOWNED, catalogItems = listOf(CatalogIdentity("ns", "entitlement")))

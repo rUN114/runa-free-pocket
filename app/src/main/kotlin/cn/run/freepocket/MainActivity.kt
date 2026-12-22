@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         nativeUi.render(model.state.value)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (model.browser.value != null) model.browserBack()
+                if (browser.isForeground) model.browserBack()
                 else if (!nativeUi.handleBack()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -79,8 +79,16 @@ class MainActivity : ComponentActivity() {
                         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
                 }
-                launch { model.browser.collect { request -> if (request == null) browser.hide() else browser.show(request) } }
-                launch { model.browserStatus.collect { if (it.isNotEmpty()) browser.setStatus(it) } }
+                launch {
+                    model.browser.collect { request ->
+                        if (request == null) browser.hide()
+                        else {
+                            browser.show(request)
+                            model.browserStatus.value?.let { (id, message) -> browser.setStatus(message, id) }
+                        }
+                    }
+                }
+                launch { model.browserStatus.collect { it?.let { (id, message) -> browser.setStatus(message, id) } } }
                 launch { model.clearSession.collect { if (it) browser.clearSession(model::sessionCleared) } }
             }
         }

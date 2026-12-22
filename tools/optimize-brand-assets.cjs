@@ -8,7 +8,7 @@ const brand = path.join(root, 'app/src/main/res/drawable-nodpi');
 (async () => {
   for (const name of ['game-night', 'mobile-gift', 'fab-workshop']) {
     await sharp(path.join(source, name + '.png'))
-      .resize({width: 640, kernel: 'nearest', withoutEnlargement: true})
+      .resize({width: 352, kernel: 'nearest', withoutEnlargement: true})
       .webp({quality: 88, alphaQuality: 100, effort: 6, smartSubsample: true})
       .toFile(path.join(brand, 'native_' + name.replaceAll('-', '_') + '.webp'));
   }

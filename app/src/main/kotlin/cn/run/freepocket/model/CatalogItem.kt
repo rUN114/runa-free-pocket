@@ -30,11 +30,19 @@ data class CatalogItem(
     val cached: Boolean = false,
     val statusReason: String = "",
     val ownershipAccount: String? = null,
-    val fabOwnedTiers: Set<FabTier> = emptySet()
+    val fabOwnedTiers: Set<FabTier> = emptySet(),
+    val vault: Boolean = false,
+    val vaultSku: String = ""
 ) {
+    val isTeaser: Boolean get() = category == Category.PC && key.startsWith("teaser:")
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("key", key)
         put("category", category.wire)
+        if (vault) {
+            put("vault", true)
+            if (vaultSku.isNotEmpty()) put("vaultSku", vaultSku)
+        }
         put("title", title)
         put("url", url)
         put("id", id)
@@ -71,6 +79,8 @@ data class CatalogItem(
             if (!OfficialProductUrl.accepts(category, url)) throw JSONException("商品地址不属于对应的官方商城")
             return CatalogItem(
                 key = value.getString("key"),
+                vault = category == Category.PC && value.optBoolean("vault"),
+                vaultSku = value.optString("vaultSku").takeIf(::validEpicSku).orEmpty(),
                 category = category,
                 title = value.getString("title"),
                 url = url,
@@ -100,6 +110,8 @@ data class CatalogItem(
         }
     }
 }
+
+internal fun validEpicSku(value: String): Boolean = value.matches(Regex("[a-f0-9]{32}:[a-f0-9]{32}"))
 
 private fun JSONObject.text(name: String): String = if (isNull(name)) "" else get(name).toString()
 

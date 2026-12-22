@@ -38,6 +38,11 @@ object NativeUiReviewChecks {
                 val tab = pocket.view.findViewById<View>(R.id.tab_pc).createAccessibilityNodeInfo()
                 check(tab.isSelected && tab.className.toString() == "android.app.ActionBar\$Tab")
                 tab.recycle()
+                val fabTab = pocket.view.findViewById<View>(R.id.tab_fab)
+                pocket.render(state.copy(busy = true, catalogueReadInProgress = true))
+                check(fabTab.isEnabled) { "Reading a directory locked category navigation" }
+                pocket.render(state.copy(busy = true))
+                check(!fabTab.isEnabled) { "An interactive task allowed a category switch" }
 
                 val parent = pocket.view.findViewById<RecyclerView>(R.id.catalog)
                 val adapter = CatalogAdapter(loader, { actions.add(it) }) {}

@@ -18,7 +18,10 @@ class FabCoordinatorTest {
     @Test fun ownershipRefreshBindsBothOwnedAndUnownedToExactLibraryAccount() = runTest {
         val f = Fixture(this)
         f.begin()
+        assertFalse(f.browser!!.backgroundRead)
+        assertFalse(f.coordinator.cancelCatalogueRead())
         f.discover()
+        assertFalse(f.browser!!.backgroundRead)
         f.ownership("library-account", true)
         assertEquals("library-account", f.backend.fabAccount.getString("accountId"))
         val items = f.backend.items
@@ -63,6 +66,60 @@ class FabCoordinatorTest {
         assertFalse(f.coordinator.busy)
         assertEquals(ACCOUNT, f.backend.journal.current()!!.getJSONObject("owners").getJSONObject("fab").getString("id"))
         assertFalse(f.entry().optBoolean("productAuthorized"))
+        f.coordinator.close()
+    }
+
+    @Test fun fabRefreshKeepsAccountMatchedOwnershipUntilLibraryReadFinishes() = runTest {
+        val f = Fixture(this)
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "fab"))
+        f.ownership(owned = true, fabTiersByListing = JSONObject().put(ID, JSONArray().put("professional")))
+        f.coordinator.command(JSONObject().put("action", "refresh").put("category", "fab"))
+        assertTrue(f.browser!!.backgroundRead)
+        f.discover()
+        assertTrue(f.browser!!.backgroundRead)
+        val cached = f.backend.items.getJSONObject(0)
+        assertEquals("owned", cached.getString("status"))
+        assertTrue(cached.getBoolean("cached"))
+        assertEquals("professional", cached.getJSONArray("fabOwnedTiers").getString(0))
+        f.ownership(account = "other-account")
+        assertEquals("unowned", f.backend.items.getJSONObject(0).getString("status"))
+        assertFalse(f.backend.items.getJSONObject(0).has("fabOwnedTiers"))
+        f.coordinator.close()
+    }
+
+    @Test fun fabRefreshDoesNotReuseOwnershipFromAnotherAccount() = runTest {
+        val f = Fixture(this)
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "fab"))
+        f.ownership(owned = true, fabTiersByListing = JSONObject().put(ID, JSONArray().put("professional")))
+        f.backend.fabAccount.put("accountId", "other-account")
+        f.coordinator.command(JSONObject().put("action", "refresh").put("category", "fab"))
+        f.discover()
+        val item = f.backend.items.getJSONObject(0)
+        assertEquals("unknown", item.getString("status"))
+        assertFalse(item.has("fabOwnedTiers"))
+        f.coordinator.close()
+    }
+
+    @Test fun failedFabReadKeepsLastVerifiedCacheAndCanBeCancelledByTabSwitch() = runTest {
+        val f = Fixture(this)
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "fab"))
+        f.ownership()
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "fab"))
+        val nonce = f.browser!!.id
+        f.send(JSONObject().put("type", "error").put("nonce", nonce).put("message", "读取失败"))
+        val item = f.backend.items.getJSONObject(0)
+        assertEquals("unowned", item.getString("status"))
+        assertTrue(item.getBoolean("cached"))
+        assertEquals(f.checkedAt, item.getLong("checkedAt"))
+        assertTrue(f.coordinator.cancelCatalogueRead())
+        assertFalse(f.coordinator.busy)
+        assertNull(f.browser)
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "fab"))
+        val nextNonce = f.browser!!.id
+        f.send(JSONObject().put("type", "ownership").put("nonce", nonce).put("accountId", "stale")
+            .put("displayName", "Old account").put("checkedAt", f.checkedAt).put("owned", JSONArray().put(ID)))
+        assertEquals(nextNonce, f.browser!!.id)
+        assertEquals(ACCOUNT, f.backend.fabAccount.getString("accountId"))
         f.coordinator.close()
     }
 
@@ -318,7 +375,7 @@ class FabCoordinatorTest {
         f.discover()
         f.ownership(owned = true)
         assertEquals(null, f.browser)
-        assertEquals("claimed", f.entry().getString("status"))
+        assertEquals("owned", f.entry().getString("status"))
         assertEquals(1, f.replies.size)
         assertEquals(0, f.reservations().length())
         f.coordinator.close()
