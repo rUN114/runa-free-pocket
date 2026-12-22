@@ -86,7 +86,8 @@ internal class ClaimCoordinator(
                     if (resume) journal!!.resume(backend.country)
                     else journal!!.start(backend.country, listOf("pc", "android", "fab"), null)
                     val resumeFabCheckout = resume && journal!!.current()!!.getString("id") == command.optString("confirmFabCheckoutRunId")
-                    if (saveJournal()) queueBatch(resumeFabCheckout)
+                    val resumeVaultCheckout = resume && journal!!.current()!!.getString("id") == command.optString("confirmVaultCheckoutRunId")
+                    if (saveJournal()) queueBatch(resumeFabCheckout, resumeVaultCheckout)
                     return
                 }
                 "fabTier" -> {
@@ -185,13 +186,14 @@ internal class ClaimCoordinator(
     private fun syncTask(category: Category, forClaim: Boolean = false) =
         ClaimTask(if (category == Category.FAB) TaskMode.SYNC_FAB else TaskMode.SYNC_EPIC, category, forClaim = forClaim)
 
-    private fun queueBatch(resumeFabCheckout: Boolean = false) {
+    private fun queueBatch(resumeFabCheckout: Boolean = false, resumeVaultCheckout: Boolean = false) {
         for (wire in journal!!.categories()) {
             val category = Category.fromWire(wire)
             tasks.add(ClaimTask(TaskMode.DISCOVER, category))
             tasks.add(ClaimTask(TaskMode.ENSURE_AUTH, category))
             tasks.add(syncTask(category, forClaim = true))
-            tasks.add(ClaimTask(TaskMode.PLAN, category, resumeFabCheckout = resumeFabCheckout && category == Category.FAB))
+            tasks.add(ClaimTask(TaskMode.PLAN, category, resumeFabCheckout = resumeFabCheckout && category == Category.FAB,
+                resumeVaultCheckout = resumeVaultCheckout && category == Category.PC))
         }
         beginQueue()
     }
@@ -229,7 +231,7 @@ internal class ClaimCoordinator(
                     if (!connected(task.category)) { task.mode = TaskMode.AUTH; break }
                 } else if (task.mode == TaskMode.PLAN) {
                     if (!bindBatchAccount(task.category)) return
-                    plan(task.category, task.resumeFabCheckout)
+                    plan(task.category, task.resumeFabCheckout, task.resumeVaultCheckout)
                     if (!saveJournal()) return
                 } else if (task.item != null) {
                     if (prepareItem(task)) break
@@ -260,8 +262,8 @@ internal class ClaimCoordinator(
         }
     }
 
-    private fun plan(category: Category, resumeFabCheckout: Boolean) {
-        journal!!.plan(category.wire, backend.items, System.currentTimeMillis(), resumeFabCheckout)
+    private fun plan(category: Category, resumeFabCheckout: Boolean, resumeVaultCheckout: Boolean) {
+        journal!!.plan(category.wire, backend.items, System.currentTimeMillis(), resumeFabCheckout, resumeVaultCheckout)
         val entries = journal!!.work(category.wire)
         for (entry in entries.asReversed()) {
             val item = catalogue.find(entry.getString("key")) ?: continue
@@ -493,7 +495,9 @@ internal class ClaimCoordinator(
                     val digest = data.optString("checkoutDigest")
                     if (item.vault && task.productPermitted && data.optString("vaultSku") == item.vaultSku &&
                         data.optString("accountId") == task.accountId && task.accountId == backend.epic.accountId() &&
-                        digest.matches(Regex("[a-f0-9]{64}"))) task.vaultCheckoutDigest = digest
+                        digest.matches(Regex("[a-f0-9]{64}"))) {
+                        task.vaultCheckoutDigest = digest
+                    }
                 }
                 "actionReady" -> {
                     if (task.item?.vault == true && data.getString("stage") == "submit" &&

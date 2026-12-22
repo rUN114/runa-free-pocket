@@ -105,15 +105,25 @@
     const amount = moneyValue(prices[0], true);
     return amount === null ? null : amount === 0;
   }
-  function singleEpicOrder(text, productTitle) {
+  function singleEpicOrder(text, productTitle, accountName = '') {
     const title = (productTitle || '').trim().replace(/\s+/g, ' ');
-    const lines = String(text).split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' ')).filter(Boolean);
+    let summary = String(text);
+    // The verified Epic checkout adds its own header, identity and standard checkout terms.
+    // Do not drop arbitrary text, game names or amounts.
+    if (accountName) {
+      summary = summary.replace(/By selecting [‘'’]Add to library[‘'’],\s*you certify that you are over 18,\s*are authorized to use this payment method,\s*and agree to the\s*End User License Agreement\s*\./g, '');
+    }
+    const lines = summary.split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' ')).filter(Boolean);
+    // Checkout includes the account's first-character avatar immediately before its full display name.
+    const accountIndex = accountName ? lines.indexOf(accountName) : -1;
+    if (accountIndex > 0 && lines[accountIndex - 1] === Array.from(accountName)[0]) lines.splice(accountIndex - 1, 1);
     if (!title || lines.filter(line => line === title).length !== 1) return false;
     const totalLabel = /^(?:(?:order|grand)\s+)?(?:total\b|总计|合计|總計)\s*[:：]?\s*(.*)$/i;
     const freeMessage = /^(?:This is free\. Add it to your library to get started\.|这是免费的[。.]\s*将其添加到您的游戏库即可开始[。.]|此内容免费[。.]\s*添加到游戏库即可开始[。.])$/i;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (line === title || labels.submitOrder.test(line) || freeMessage.test(line)) continue;
+      if (accountName && (line === accountName || /^(?:Checkout|Payment by Epic Games|Close|Notifications(?: \(F8\))?)$/.test(line))) continue;
       const total = line.match(totalLabel);
       if (total) {
         if (moneyValue(total[1] || lines[++i] || '') === 0) continue;

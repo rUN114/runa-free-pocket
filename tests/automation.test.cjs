@@ -78,11 +78,11 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
     fetch:async (request, options)=>{
       requests.push(request);
       if (vaultOptions && request === '/proxy/api/purchase/session') {
-        return {ok:true,clone:()=>({json:async()=>({checkoutUrl:'https://store.epicgames.com/checkout?session=fixture'})})};
+        return {ok:true,clone:()=>({json:async()=>({checkoutUrl:'https://store.epicgames.com/checkout?purchaseToken=fixture'})})};
       }
       if (vaultOptions && request.startsWith('/proxy/api/')) {
         const result = value=>({ok:true,json:async()=>value});
-        if (request === '/proxy/api/account') return result({id:vaultOptions.account ?? vaultAccount});
+        if (request === '/proxy/api/account') return result({id:vaultOptions.account ?? vaultAccount,displayName:vaultOptions.displayName ?? 'Fixture User'});
         assert.equal(options.method,'POST');
         assert.equal(options.headers['x-csrf-token'],'fixture');
         assert.deepEqual(JSON.parse(options.body).offers,[{sandboxId:vaultSandbox,offerId:vaultOffer}]);
@@ -490,12 +490,12 @@ test('vault product requires its own SKU, two zero-price checks and an explicit 
 
 test('vault can automatically submit the exact free store checkout after product authorization', async () => {
   const options = {mode:'claim',accountId:vaultAccount,itemOverrides:{vault:true,vaultSku},vaultOptions:{},
-    storeCheckout:true,urlOverride:'https://store.epicgames.com/checkout?session=fixture',productPermitted:true,
+    storeCheckout:true,urlOverride:'https://store.epicgames.com/checkout?purchaseToken=fixture',productPermitted:true,
     submitText:'Add to library',paymentText:'Test Game\nHK$0.00\nThis is free. Add it to your library to get started.'};
   const result = await run(options);
   assert.equal(result.submit.clicks,1);
   assert.equal(result.messages.find(m=>m.stage==='submit').vaultSku,vaultSku);
-  assert.equal(result.messages.find(m=>m.stage==='submit').checkoutDigest,createHash('sha256').update(options.urlOverride).digest('hex'));
+  assert.equal(result.messages.find(m=>m.stage==='submit').checkoutDigest,createHash('sha256').update('fixture').digest('hex'));
   assert.ok(!result.messages.some(m=>m.status==='owned'));
   for (const change of [{productPermitted:false},{paymentText:'Wrong Game\nTotal $0.00'},
     {paymentText:'Test Game\nTotal $1.00'},{vaultOptions:{account:'other'}},{vaultOptions:{rows:[{...vaultRow,status:'OWNED'}]}},
@@ -515,7 +515,20 @@ test('vault observes only the real official purchase session after the authorize
   assert.equal(result.messages.filter(m=>m.type==='vaultCheckout').length,0);
   await result.purchaseSession([line]);
   const message = result.messages.find(m=>m.type==='vaultCheckout');
-  assert.equal(message.checkoutDigest,createHash('sha256').update('https://store.epicgames.com/checkout?session=fixture').digest('hex'));
+  assert.equal(message.checkoutDigest,createHash('sha256').update('fixture').digest('hex'));
   assert.equal(message.vaultSku,vaultSku);
-  assert.ok(!JSON.stringify(message).includes('session=fixture'));
+  assert.ok(!JSON.stringify(message).includes('purchaseToken=fixture'));
+});
+
+
+test('vault accepts observed checkout headers and standard agreement text, with actual account and one free game', async () => {
+  const paymentText = "Checkout\nF\n\nFixture User\n\nDemonic Mahjong\nHK$0.00\nThis is free. Add it to your library to get started.\nAdd to library\nBy selecting ‘Add to library’, you certify that you are over 18, are authorized to use this payment method, and agree to the\nEnd User License Agreement\n.";
+  const options = {mode:'claim',accountId:vaultAccount,itemOverrides:{vault:true,vaultSku,title:'Demonic Mahjong'},vaultOptions:{},
+    storeCheckout:true,urlOverride:'https://store.epicgames.com/checkout?purchaseToken=fixture',productPermitted:true,
+    submitText:'Add to library',paymentText};
+  const result = await run(options);
+  assert.equal(result.submit.clicks,1);
+  for (const text of [paymentText.replace('Fixture User','Another User'),paymentText.replace('HK$0.00','HK$2.00'),paymentText+'\nAnother Game']) {
+    assert.equal((await run({...options,paymentText:text})).submit.clicks,undefined);
+  }
 });

@@ -76,6 +76,24 @@ class ClaimJournalTest {
         assertThrows(JSONException::class.java) { restored.prechecked("pc-a") }
     }
 
+    @Test fun vaultCheckoutCanResumeOnlyWithExplicitConfirmationAndFreshUnownedState() {
+        val journal = ready()
+        journal.reserve("pc-a", "product")
+        val restored = ClaimJournal(journal.serialize())
+        restored.resume("CN")
+        val vault = item("pc-a", "pc", "unowned").put("vault", true)
+        val catalogue = JSONArray().put(vault)
+        restored.plan("pc", catalogue, NOW)
+        assertTrue(restored.hasVaultCheckoutToResume(setOf("pc-a")))
+        restored.plan("pc", catalogue, NOW, resumeVaultCheckout = true)
+        assertEquals("pending", restored.entry("pc-a")!!.getString("status"))
+        restored.reserve("pc-a", "product")
+        restored.reserve("pc-a", "submit")
+        restored.plan("pc", catalogue, NOW, resumeVaultCheckout = true)
+        assertEquals("uncertain", restored.entry("pc-a")!!.getString("status"))
+        assertFalse(restored.hasVaultCheckoutToResume(setOf("pc-a")))
+    }
+
     @Test
     fun productAndSubmitEachPermitOnlyOnceAndRequireRecognizedStages() {
         val journal = ready()

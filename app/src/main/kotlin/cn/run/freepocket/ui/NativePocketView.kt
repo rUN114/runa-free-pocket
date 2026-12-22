@@ -86,6 +86,15 @@ internal class NativePocketView(context: Context, private val onAction: (PocketA
                 }
                 .setNegativeButton(R.string.native_fab_resume_others) { _, _ -> onAction(action) }
                 .show()
+        } else if (action == PocketAction.ResumeBatch && run?.vaultCheckoutRecoverable == true) {
+            AlertDialog.Builder(themed)
+                .setTitle(R.string.native_vault_resume_title)
+                .setMessage(R.string.native_vault_resume_message)
+                .setPositiveButton(R.string.native_fab_resume_confirm) { _, _ ->
+                    onAction(PocketAction.ResumeVaultCheckout(run.id))
+                }
+                .setNegativeButton(R.string.native_fab_resume_others) { _, _ -> onAction(action) }
+                .show()
         } else onAction(action)
     }
 

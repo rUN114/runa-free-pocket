@@ -81,18 +81,22 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
     fun hasReservation(category: String, accountId: String, key: String): Boolean =
         reservations.has(platform(category) + ":" + accountId + ":" + key)
 
-    fun hasFabCheckoutToResume(): Boolean {
+    fun hasFabCheckoutToResume(): Boolean = hasCheckoutToResume("fab")
+
+    fun hasVaultCheckoutToResume(vaultKeys: Set<String>): Boolean = hasCheckoutToResume("pc", vaultKeys)
+
+    private fun hasCheckoutToResume(category: String, vaultKeys: Set<String> = emptySet()): Boolean {
         val run = current() ?: return false
-        if (!run.getJSONObject("owners").has("fab")) return false
+        if (!run.getJSONObject("owners").has(platform(category))) return false
         val entries = run.getJSONArray("entries")
         return (0 until entries.length()).any { index ->
             val entry = entries.getJSONObject(index)
-            entry.getString("status") == "uncertain" && entry.getString("category") == "fab" &&
-                openedFabCheckoutOnly(entry.getString("key"), reservations.optString(reservationKey(entry)))
+            entry.getString("status") == "uncertain" && entry.getString("category") == category &&
+                (category == "fab" || entry.getString("key") in vaultKeys) && openedCheckoutOnly(entry.getString("key"), category, reservations.optString(reservationKey(entry)))
         }
     }
 
-    private fun openedFabCheckoutOnly(key: String, reservedBy: String): Boolean {
+    private fun openedCheckoutOnly(key: String, category: String, reservedBy: String): Boolean {
         if (reservedBy.isEmpty()) return false
         for (i in 0 until runs.length()) {
             val run = runs.getJSONObject(i)
@@ -100,8 +104,8 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
             val entries = run.getJSONArray("entries")
             for (j in 0 until entries.length()) {
                 val entry = entries.getJSONObject(j)
-                if (entry.getString("key") != key || entry.getString("category") != "fab") continue
-                // Fab's product permit opens checkout. A submit permit, or missing history, remains protected.
+                if (entry.getString("key") != key || entry.getString("category") != category) continue
+                // Vault recovery also requires the user to confirm that checkout opened without any submission.
                 return entry.opt("productAuthorized") == true && !entry.has("submitAuthorized")
             }
             break
@@ -121,7 +125,8 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
     }
 
     @Throws(JSONException::class)
-    fun plan(category: String, catalogue: JSONArray, now: Long, resumeFabCheckout: Boolean = false) {
+    fun plan(category: String, catalogue: JSONArray, now: Long, resumeFabCheckout: Boolean = false,
+        resumeVaultCheckout: Boolean = false) {
         val current = current()!!
         val planned = current.getJSONObject("planned")
         if (!planned.optBoolean(category)) {
@@ -152,9 +157,11 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
             val reservedBy = reservations.optString(reservation)
             val claimable = item != null && cn.run.freepocket.data.LegacyCatalogState.claimableNow(item, now)
             if (reservations.has(reservation)) {
-                val canReopen = category == "fab" && resumeFabCheckout && status == "uncertain" && claimable &&
+                val confirmedCheckout = (category == "fab" && resumeFabCheckout) ||
+                    (category == "pc" && resumeVaultCheckout && item?.optBoolean("vault") == true)
+                val canReopen = confirmedCheckout && status == "uncertain" && claimable &&
                     item?.optString("status") == "unowned" && !item.optBoolean("cached") &&
-                    openedFabCheckoutOnly(key, reservedBy)
+                    openedCheckoutOnly(key, category, reservedBy)
                 if (!canReopen) {
                     val reason = if (category == "fab") {
                         "尚未通过 Fab 素材库确认入库。可到官网查看订单和素材库。"

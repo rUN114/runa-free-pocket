@@ -6,6 +6,7 @@ function runPocketTask(task) {
   let fabItemOwnership = null;
   let fabCheckoutOfferId;
   let vaultSessionObserved = false;
+  let vaultAccountName = "";
   const send = (type, data = {}) => PocketStore.postMessage(JSON.stringify({nonce: task.nonce, type, path: location.pathname, ...data}));
   const finish = (type, data) => { if (!finished) { finished = true; send(type, data); } };
   const notice = text => { if (text !== lastNotice) { lastNotice = text; send('waiting', {message: text}); } };
@@ -165,30 +166,40 @@ function runPocketTask(task) {
     return actions.size === 1 ? [...actions][0] : null;
   }
   async function checkoutDigest(url) {
-    const bytes = new TextEncoder().encode(new URL(url, location.href).href);
+    const checkout = new URL(url, location.href);
+    const tokens = checkout.searchParams.getAll('purchaseToken');
+    if (checkout.origin !== 'https://store.epicgames.com' || checkout.pathname !== '/checkout' || tokens.length !== 1 || !tokens[0]) return '';
+    const bytes = new TextEncoder().encode(tokens[0]);
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   }
   // Observe the official purchase session initiated by the product CTA. We never create the session or expose its token.
-  if (task.item?.vault && task.mode === 'claim' && window === window.top && location.origin === 'https://store.epicgames.com') {
+  function observeVaultCheckout() {
     const originalFetch = window.fetch;
     window.fetch = async function(input, options) {
-      const response = await originalFetch.call(this, input, options);
-      if (!clickedGet || vaultSessionObserved || !response.ok || options?.method?.toUpperCase() !== 'POST') return response;
+      const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
+      if (!clickedGet || vaultSessionObserved || url.origin !== location.origin ||
+          url.pathname !== '/proxy/api/purchase/session') return originalFetch.call(this, input, options);
+      let matching = false;
       try {
-        const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
-        if (url.origin !== location.origin || url.pathname !== '/proxy/api/purchase/session') return response;
-        const lines = JSON.parse(options.body).lineOffers;
-        const [sandboxId, offerId] = task.item.vaultSku.split(':');
-        if (!Array.isArray(lines) || lines.length !== 1 || lines[0].sandboxId !== sandboxId ||
-            lines[0].offerId !== offerId || lines[0].quantity !== 1 || lines[0].giftId || lines[0].isProductBundle) return response;
+        const method = options?.method || input.method;
+        if (method?.toUpperCase() === 'POST') {
+          const body = options?.body ?? (typeof input.clone === 'function' ? await input.clone().text() : '');
+          const lines = JSON.parse(body).lineOffers;
+          const [sandboxId, offerId] = task.item.vaultSku.split(':');
+          matching = Array.isArray(lines) && lines.length === 1 && lines[0].sandboxId === sandboxId &&
+            lines[0].offerId === offerId && lines[0].quantity === 1 && !lines[0].giftId && !lines[0].isProductBundle;
+        }
+      } catch { notice('无法读取官网结算商品'); }
+      const response = await originalFetch.call(this, input, options);
+      if (!matching || !response.ok) { notice('官网结算商品未能匹配'); return response; }
+      try {
         const data = await response.clone().json();
-        const checkout = new URL(data.checkoutUrl, location.href);
-        if (checkout.origin === location.origin && checkout.pathname === '/checkout') {
-          const digest = await checkoutDigest(checkout.href);
+        const digest = await checkoutDigest(data.checkoutUrl);
+        if (digest) {
           vaultSessionObserved = true;
           send('vaultCheckout', {vaultSku:task.item.vaultSku, accountId:task.accountId, checkoutDigest:digest});
-        }
+        } else notice('官网结算凭证尚未核实');
       } catch { notice('无法核实官网结算会话，请查看官方页面。'); }
       return response;
     };
@@ -214,6 +225,7 @@ function runPocketTask(task) {
   async function verifyVaultAccount() {
     const me = await json('/proxy/api/account');
     if (!task.accountId || me?.id !== task.accountId) throw new Error('Epic 官网登录账号与应用账号不一致，请重新连接账号。');
+    vaultAccountName = typeof me.displayName === 'string' ? me.displayName.trim() : '';
   }
   async function readVaultOffer(sku, checkPrice) {
     await verifyVaultAccount();
@@ -261,7 +273,7 @@ function runPocketTask(task) {
     if (status === 'owned') { finish('result', {status, vaultSku:sku, accountId:task.accountId}); return; }
     if (vaultSku(scope) !== sku || epicCta(scope) !== cta || !visible(cta) ||
         !D.labels.claim.test(label(cta)) || cta.disabled) { notice('官网暂未显示可领取按钮，请查看商品页面'); return; }
-    requestAction('product', cta, () => { clickedGet = true; notice('正在打开官方零元结算'); });
+    requestAction('product', cta, () => { observeVaultCheckout(); clickedGet = true; notice('正在打开官方零元结算'); });
   }
   async function inspectProduct() {
     if (productPath(location.href) !== productPath(task.item.url)) return;
@@ -407,10 +419,6 @@ function runPocketTask(task) {
     if (unchecked) { notice('请阅读并处理官方许可协议，然后程序会继续'); return; }
     let evidence = {};
     if (task.category !== 'fab') {
-      if (!D.singleEpicOrder(scope.innerText, task.item.title)) {
-        notice('结算页未能唯一匹配所选游戏名称，请核对官网订单');
-        return;
-      }
       if (task.item.vault) {
         // A payment frame is only safe to automate when it can confirm the store account and offer.
         if (location.origin !== 'https://store.epicgames.com' || !inStoreCheckout ||
@@ -422,14 +430,21 @@ function runPocketTask(task) {
         const status = await readVaultOffer(task.item.vaultSku, true);
         if (status !== 'unowned') { finish('checkoutComplete'); return; }
         const digest = await checkoutDigest(location.href);
+        if (!digest) { notice('无法核实官网结算凭证'); return; }
         const current = buttons(scope).filter(button => D.labels.submitOrder.test(label(button)));
         const currentText = scope.innerText;
         const currentTotal = D.totalState(currentText, task.item.title);
         const stillFree = currentTotal === 'zero' || (currentTotal === 'missing' && addToLibrary && D.zeroFreeCheckout(currentText) === true);
         if (current.length !== 1 || current[0] !== submit || submit.disabled || !stillFree ||
-            !D.singleEpicOrder(currentText, task.item.title) ||
             [...scope.querySelectorAll('input[type="checkbox"][required]')].some(input => !input.checked)) return;
+        if (!D.singleEpicOrder(currentText, task.item.title, vaultAccountName)) {
+          notice('结算页未能唯一匹配所选游戏和账号，请核对官网订单');
+          return;
+        }
         evidence = {checkoutDigest:digest};
+      } else if (!D.singleEpicOrder(scope.innerText, task.item.title)) {
+        notice('结算页未能唯一匹配所选游戏名称，请核对官网订单');
+        return;
       }
     }
     requestAction('submit', submit, () => { ordered = true; }, evidence);

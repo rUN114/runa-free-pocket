@@ -126,6 +126,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             PocketAction.ResumeBatch -> engine.command(JSONObject().put("action", "resumeBatch"))
             is PocketAction.ResumeFabCheckout -> engine.command(JSONObject().put("action", "resumeBatch")
                 .put("confirmFabCheckoutRunId", action.runId))
+            is PocketAction.ResumeVaultCheckout -> engine.command(JSONObject().put("action", "resumeBatch")
+                .put("confirmVaultCheckoutRunId", action.runId))
             is PocketAction.Connect -> send("login", action.category)
             is PocketAction.SwitchAccount -> { selected.clear(); send("switchAccount", action.category) }
             is PocketAction.Logout -> { selected.clear(); send("logout", action.category) }
@@ -179,7 +181,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         item.getString("status"), item.optString("reason"))
                 }, errors.keys().asSequence().associateWith { errors.getString(it) },
                 run.optString("fabTier").takeIf { it.isNotEmpty() }?.let(FabTier::fromWire),
-                fabCheckoutRecoverable = index == 0 && journal.hasFabCheckoutToResume())
+                fabCheckoutRecoverable = index == 0 && journal.hasFabCheckoutToResume(),
+                vaultCheckoutRecoverable = index == 0 && journal.hasVaultCheckoutToResume(
+                    (0 until data.items.length()).map { CatalogItem.fromJson(data.items.getJSONObject(it)) }
+                        .filter { it.vault && !it.isTeaser }.map { it.key }.toSet()))
         }
     }
 

@@ -23,7 +23,8 @@ internal data class ClaimTask(
     var productPermitted: Boolean = false,
     var vaultCheckoutDigest: String = "",
     var accountId: String = "",
-    val resumeFabCheckout: Boolean = false
+    val resumeFabCheckout: Boolean = false,
+    val resumeVaultCheckout: Boolean = false
 ) {
     fun browserPayload(country: String): JSONObject = JSONObject()
         .put("mode", mode.wire).put("category", category.wire).put("country", country)
