@@ -104,7 +104,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val last = data.updated.optLong(category.wire)
                 if (last == 0L || System.currentTimeMillis() - last >= 300000) send("refresh")
                 else if (account(category).connected && currentItems().any {
-                    !it.vault && (it.status.wire == "unknown" || it.cached)
+                    !it.isTeaser && (it.status.wire == "unknown" || it.cached)
                 }) send(if (category == Category.PC) "refresh" else "check")
             }
             is PocketAction.ItemSelected -> {

@@ -21,9 +21,9 @@ internal data class ClaimTask(
     var fabTier: String = "",
     var fabTierVerified: Boolean = false,
     var productPermitted: Boolean = false,
+    var vaultCheckoutDigest: String = "",
     var accountId: String = "",
-    val resumeFabCheckout: Boolean = false,
-    val checkVaultPages: Boolean = false
+    val resumeFabCheckout: Boolean = false
 ) {
     fun browserPayload(country: String): JSONObject = JSONObject()
         .put("mode", mode.wire).put("category", category.wire).put("country", country)
@@ -32,5 +32,6 @@ internal data class ClaimTask(
             if (accountId.isNotEmpty()) put("accountId", accountId)
             if (fabTier.isNotEmpty()) put("fabTier", fabTier)
             if (fabTierVerified) put("fabTierVerified", true)
+            if (productPermitted) put("productPermitted", true)
         }
 }

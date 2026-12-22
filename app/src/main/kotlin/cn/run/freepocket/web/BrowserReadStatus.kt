@@ -11,7 +11,7 @@ internal class BrowserReadStatus(private val reminder: String) {
 
     fun start(mode: String, now: Long) {
         clear()
-        if (mode == "discover" || mode == "syncFab") deadline = now + 40000
+        if (mode in setOf("discover", "syncFab", "check")) deadline = now + 40000
     }
 
     fun update(message: String) { this.message = message }

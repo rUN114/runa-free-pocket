@@ -143,7 +143,7 @@ object CatalogRules {
         }
         for ((identity, hasItem) in checks) if (hasItem) owned.add(identity)
         return items.map { item ->
-            if (item.category == Category.FAB || item.category != category) return@map item
+            if (item.category == Category.FAB || item.category != category || item.vault) return@map item
             val ids = item.catalogItems
             if (ids.isEmpty() || ids.any { it.namespace.isEmpty() || it.id.isEmpty() }) {
                 // Missing identities remain UNKNOWN even after a fresh query: the page must decide.

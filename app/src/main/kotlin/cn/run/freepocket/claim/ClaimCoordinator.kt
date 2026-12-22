@@ -13,6 +13,7 @@ import cn.run.freepocket.model.Category
 import cn.run.freepocket.model.FabTier
 import cn.run.freepocket.model.Ownership
 import cn.run.freepocket.model.SUPPORTED_COUNTRIES
+import cn.run.freepocket.model.validEpicSku
 import cn.run.freepocket.web.BrowserRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,7 +61,8 @@ internal class ClaimCoordinator(
     val busy: Boolean get() = active != null || resettingAccount
     val catalogueReadInProgress: Boolean
         get() = !closed && !resettingAccount && journal?.running() != true && active?.forClaim == false &&
-            active?.mode in setOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB)
+            (active?.mode in setOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB) ||
+                (active?.mode == TaskMode.CHECK && active?.item?.vault == true))
     var message = backend.initialMessage
         private set
     var epicError = ""
@@ -134,7 +136,7 @@ internal class ClaimCoordinator(
                 "check" -> {
                     if (!connected(category)) tasks.add(ClaimTask(TaskMode.AUTH, category))
                     if (category == Category.PC) tasks.add(ClaimTask(TaskMode.DISCOVER, category))
-                    tasks.add(syncTask(category, checkVaultPages = true))
+                    tasks.add(syncTask(category))
                 }
                 "claim" -> {
                     if (!journalAvailable()) return
@@ -180,9 +182,8 @@ internal class ClaimCoordinator(
     }
 
     private fun connected(category: Category): Boolean = if (category == Category.FAB) backend.fabAccount.optBoolean("connected") else backend.epic.connected()
-    private fun syncTask(category: Category, forClaim: Boolean = false, checkVaultPages: Boolean = false) =
-        ClaimTask(if (category == Category.FAB) TaskMode.SYNC_FAB else TaskMode.SYNC_EPIC,
-            category, forClaim = forClaim, checkVaultPages = checkVaultPages)
+    private fun syncTask(category: Category, forClaim: Boolean = false) =
+        ClaimTask(if (category == Category.FAB) TaskMode.SYNC_FAB else TaskMode.SYNC_EPIC, category, forClaim = forClaim)
 
     private fun queueBatch(resumeFabCheckout: Boolean = false) {
         for (wire in journal!!.categories()) {
@@ -290,13 +291,13 @@ internal class ClaimCoordinator(
         }
         if (item != null && (task.mode != TaskMode.CLAIM || CatalogRules.claimableNow(item, System.currentTimeMillis()))) {
             task.item = item
-            if (journal?.running() == true) {
+            if (journal?.running() == true && !task.forClaim) {
                 journal!!.working(item.key)
                 if (!saveJournal()) return false
             }
             return true
         }
-        if (journal?.running() == true) {
+        if (journal?.running() == true && !task.forClaim) {
             journal!!.result(task.item!!.key, item?.status?.wire ?: "expired", "当前活动或拥有状态已变化")
             if (!saveJournal()) return false
         }
@@ -311,6 +312,7 @@ internal class ClaimCoordinator(
                 if (!bindBatchAccount(task.category)) return
                 if (task.category == Category.FAB) task.accountId = backend.fabAccount.getString("accountId")
             }
+            if (task.item?.vault == true) task.accountId = backend.epic.accountId()
             when {
                 task.mode in listOf(TaskMode.SYNC_EPIC, TaskMode.VERIFY_EPIC) -> {
                     onBrowserChanged(null)
@@ -359,8 +361,9 @@ internal class ClaimCoordinator(
         val script = backend.scriptSource() + "\nrunPocketTask(" + task.browserPayload(backend.country) + ");"
         onBrowserChanged(BrowserRequest(task.nonce, url, title, task.category, task.mode.wire, completed + 1, total, script,
             autoRetryAllowed = task.mode in listOf(TaskMode.AUTH, TaskMode.DISCOVER, TaskMode.SYNC_FAB) && task.readRetry == 0,
-            backgroundRead = fab && !task.forClaim && journal?.running() != true &&
-                task.mode in listOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB)))
+            backgroundRead = journal?.running() != true && !task.forClaim &&
+                ((fab && task.mode in listOf(TaskMode.DISCOVER, TaskMode.SYNC_FAB)) ||
+                    (task.item?.vault == true && task.mode == TaskMode.CHECK))))
         message = "正在处理：$title"
     }
 
@@ -415,19 +418,17 @@ internal class ClaimCoordinator(
     private fun requestEpicOwnership(nonce: String) {
         val task = active ?: return
         val items = catalogue.items().filter { it.category == task.category }
-        // A vault slot has no per-game entitlement. Use the revealed product page, never the slot's shared grant.
+        // The public promotion slot is shared; look up the revealed offer using the store's account-bound API.
         if (task.mode == TaskMode.SYNC_EPIC && task.category == Category.PC && items.any { it.vault }) {
-            if (task.checkVaultPages) {
-                val now = System.currentTimeMillis()
-                for (item in items.filter { it.vault && !it.isTeaser &&
-                    CatalogRules.availabilityAt(it, now) == Availability.ACTIVE }) {
-                    tasks.add(ClaimTask(TaskMode.CHECK, task.category, item))
-                    total++
-                }
+            val now = System.currentTimeMillis()
+            for (item in items.filter { it.vault && !it.isTeaser &&
+                CatalogRules.availabilityAt(it, now) == Availability.ACTIVE }.asReversed()) {
+                tasks.addFirst(ClaimTask(TaskMode.CHECK, task.category, item, forClaim = task.forClaim))
+                total++
             }
             if (items.all { it.vault }) {
                 epicError = ""
-                completionNote = "神秘游戏活动已更新。点击同步库存可查看官网商品页，领取前会重新核实。"
+                completionNote = "神秘游戏活动已更新，正在核实官网拥有状态。"
                 completed++
                 next()
                 return
@@ -487,7 +488,18 @@ internal class ClaimCoordinator(
                     task.fabTierVerified = false
                     fail("商品页许可在领取过程中发生变化，已停止；请先核实订单结果。")
                 }
-                "actionReady" -> permitAction(task, data, reply)
+                "vaultCheckout" -> {
+                    val item = task.item ?: return
+                    val digest = data.optString("checkoutDigest")
+                    if (item.vault && task.productPermitted && data.optString("vaultSku") == item.vaultSku &&
+                        data.optString("accountId") == task.accountId && task.accountId == backend.epic.accountId() &&
+                        digest.matches(Regex("[a-f0-9]{64}"))) task.vaultCheckoutDigest = digest
+                }
+                "actionReady" -> {
+                    if (task.item?.vault == true && data.getString("stage") == "submit" &&
+                        (origin != "https://store.epicgames.com" || data.optString("path") != "/checkout")) return
+                    permitAction(task, data, reply)
+                }
                 "authorized" -> {
                     val code = data.getString("code")
                     if (!code.matches(Regex("[a-zA-Z0-9_-]{16,1024}"))) return
@@ -513,6 +525,10 @@ internal class ClaimCoordinator(
                     val key = task.item?.key ?: return
                     val status = data.getString("status")
                     val fab = task.category == Category.FAB
+                    if (task.item!!.vault) {
+                        acceptVaultResult(task, data)
+                        return
+                    }
                     if (!fab && status == "owned" && task.item!!.catalogItems.isNotEmpty()) {
                         task.mode = TaskMode.VERIFY_EPIC
                         startActive()
@@ -537,8 +553,6 @@ internal class ClaimCoordinator(
                             fabOwnedTiers = if (fab && status == "owned") FabTier.readOwned(data.optJSONArray("fabOwnedTiers")) else emptySet())
                     }
                     if (item != null) catalogue.update(item)
-                    if (item?.vault == true && journal?.running() != true && epicError.isEmpty())
-                        completionNote = "已核实神秘游戏的官网商品页。"
                     if (!recordBatchItem(item, status, data.optString("message", item?.statusReason ?: "官方页面已核实"))) return
                     completed++; next()
                 }
@@ -548,6 +562,16 @@ internal class ClaimCoordinator(
                 "blocked" -> fail(data.getString("message"))
                 "error" -> {
                     val reason = data.getString("message")
+                    if (task.item?.vault == true && task.mode == TaskMode.CHECK &&
+                        (journal?.running() != true || task.forClaim)) {
+                        val item = catalogue.find(task.item!!.key) ?: task.item!!
+                        catalogue.update(item.copy(status = Ownership.ERROR, cached = item.cached, statusReason = reason))
+                        completionNote = "神秘游戏库存同步失败：$reason"
+                        if (task.forClaim) { fail(completionNote); return }
+                        completed++
+                        next()
+                        return
+                    }
                     if (task.mode in listOf(TaskMode.SYNC_FAB, TaskMode.DISCOVER)) {
                         cancelPendingVerification()
                         if (task.mode == TaskMode.SYNC_FAB) markSyncError(reason) else completionNote = "活动读取失败：$reason"
@@ -568,6 +592,43 @@ internal class ClaimCoordinator(
         }
     }
 
+    private fun acceptVaultResult(task: ClaimTask, data: JSONObject) {
+        val currentItem = catalogue.find(task.item!!.key) ?: return fail("神秘游戏已不在当前活动中。")
+        val sku = data.optString("vaultSku")
+        val accountId = data.optString("accountId")
+        val reserved = journal?.hasReservation(task.category.wire, backend.epic.accountId(), currentItem.key) == true
+        val changedSku = currentItem.vaultSku.isNotEmpty() && sku != currentItem.vaultSku
+        if (!validEpicSku(sku) || accountId.isEmpty() || accountId != task.accountId || accountId != backend.epic.accountId() ||
+            (changedSku && (reserved || !currentItem.cached || task.mode != TaskMode.CHECK))) {
+            catalogue.update(currentItem.copy(status = Ownership.ERROR, cached = true,
+                statusReason = "神秘游戏商品编号或官网账号无法核实，请重新同步。"))
+            fail("神秘游戏商品编号或官网账号无法核实，请重新同步。")
+            return
+        }
+        val status = Ownership.fromWire(data.getString("status"))
+        val pendingOrder = journal?.running() == true && !task.forClaim && !task.precheck &&
+            journal!!.entry(currentItem.key)?.optString("status") == "uncertain"
+        val reason = if (pendingOrder && status != Ownership.OWNED) "订单结果待核实，请稍后同步库存。"
+            else "Epic 官网真实商品拥有权限已核实"
+        val updated = currentItem.copy(vaultSku = sku, ownershipAccount = accountId,
+            status = if (pendingOrder && status != Ownership.OWNED) Ownership.UNKNOWN else status,
+            checkedAt = System.currentTimeMillis(), cached = false, statusReason = reason)
+        catalogue.update(updated)
+        task.item = updated
+        if (pendingOrder && status != Ownership.OWNED && task.verifyAttempt == 0) {
+            task.verifyAttempt++
+            onBrowserStatus("订单结果尚未更新，正在等待官网库存确认…")
+            val nonce = task.nonce
+            verificationDelay = work.launch { delay(3.seconds); if (current(nonce)) startActive() }
+            publish()
+            return
+        }
+        completionNote = if (pendingOrder && status != Ownership.OWNED) reason else "神秘游戏拥有状态已同步。"
+        if (!task.forClaim && !recordBatchItem(updated, updated.status.wire, reason)) return
+        completed++
+        next()
+    }
+
     private fun permitAction(task: ClaimTask, data: JSONObject, reply: (JSONObject) -> Unit) {
         val item = task.item ?: return
         if (task.mode != TaskMode.CLAIM || journal?.running() != true) return
@@ -581,8 +642,14 @@ internal class ClaimCoordinator(
             fail("尚未确认本次商品页，已停止提交。")
             return
         }
-        if (stage == "submit" && item.vault) {
-            onBrowserStatus("神秘游戏缺少独立商品凭证，请核对官网账号及零元订单后手动确认。")
+        if (item.vault && (task.accountId.isEmpty() || !validEpicSku(item.vaultSku) || data.optString("vaultSku") != item.vaultSku ||
+                data.optString("accountId") != task.accountId || task.accountId != backend.epic.accountId())) {
+            fail("神秘游戏真实商品编号或结算账号不一致，已停止自动操作。")
+            return
+        }
+        if (item.vault && stage == "submit" && (task.vaultCheckoutDigest.isEmpty() ||
+                data.optString("checkoutDigest") != task.vaultCheckoutDigest)) {
+            onBrowserStatus("未能匹配本次官网结算会话，请在官网核对订单。")
             return
         }
         if (task.category == Category.FAB) {
@@ -609,7 +676,7 @@ internal class ClaimCoordinator(
         // The host installs this same-nonce script before delivering the permit to the page.
         if (stage == "product") {
             task.productPermitted = true
-            if (task.category == Category.FAB) showActiveBrowser(task)
+            if (task.category == Category.FAB || item.vault) showActiveBrowser(task)
         }
         reply(JSONObject().put("fabTierVerified", task.fabTierVerified).put("type", "actionPermit").put("nonce", task.nonce).put("stage", stage))
     }
@@ -722,6 +789,7 @@ internal class ClaimCoordinator(
         if (task.mode == TaskMode.AUTHORIZING) return
         cancelPendingVerification()
         task.productPermitted = false
+        task.vaultCheckoutDigest = ""
         if (task.item != null) {
             task.mode = if (task.category == Category.FAB || task.item!!.catalogItems.isEmpty()) TaskMode.CHECK else TaskMode.VERIFY_EPIC
             task.fabTierVerified = false
@@ -735,6 +803,7 @@ internal class ClaimCoordinator(
         if (task.mode !in listOf(TaskMode.CLAIM, TaskMode.CHECK)) { back(); return }
         try {
             if (journal?.running() == true && task.item != null) {
+                if (task.forClaim) { fail("用户跳过神秘游戏库存核实"); return }
                 journal!!.result(task.item!!.key, "error", "用户跳过，可在记录中重试未提交项目")
                 if (!saveJournal()) return
             }
@@ -748,7 +817,7 @@ internal class ClaimCoordinator(
         val task = active
         if (journal?.running() == true && task != null) {
             try {
-                if (task.item != null) journal!!.result(task.item!!.key, "error", reason)
+                if (task.item != null && !task.forClaim) journal!!.result(task.item!!.key, "error", reason)
                 else {
                     journal!!.categoryFailed(task.category.wire, reason)
                     tasks.removeIf { it.category == task.category }

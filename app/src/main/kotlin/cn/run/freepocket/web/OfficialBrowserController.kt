@@ -137,7 +137,7 @@ class OfficialBrowserController(
         address.text = BrowserPagePolicy.displayHost(next.url)
         panel.visibility = if (next.backgroundRead) View.INVISIBLE else View.VISIBLE
         page.loadUrl(next.url)
-        if (next.mode in setOf("discover", "syncFab")) {
+        if (next.mode in setOf("discover", "syncFab", "check")) {
             val token = generation
             val timeout = Runnable {
                 if (isCurrent(page, next.id, token) && readStatus.expire(SystemClock.uptimeMillis())) {

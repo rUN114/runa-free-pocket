@@ -62,6 +62,14 @@ internal class AndroidPocketBackend(context: Context) : PocketBackend {
             session = EpicSession(application)
         }
         epic = AndroidEpicAccess(session)
+        for (index in 0 until items.length()) {
+            val item = items.getJSONObject(index)
+            if (item.optBoolean("vault") && (!epic.connected() || item.optString("ownershipAccount") != epic.accountId())) {
+                item.put("status", "unknown").remove("statusReason")
+                item.remove("checkedAt")
+                item.remove("ownershipAccount")
+            }
+        }
         journal = try {
             ClaimJournal(journalPreferences.getString("data", "{}")!!)
         } catch (_: JSONException) {

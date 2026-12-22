@@ -78,6 +78,9 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
         return platform(entry.getString("category")) + ":" + owner.getString("id") + ":" + entry.getString("key")
     }
 
+    fun hasReservation(category: String, accountId: String, key: String): Boolean =
+        reservations.has(platform(category) + ":" + accountId + ":" + key)
+
     fun hasFabCheckoutToResume(): Boolean {
         val run = current() ?: return false
         if (!run.getJSONObject("owners").has("fab")) return false

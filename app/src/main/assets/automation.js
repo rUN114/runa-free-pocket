@@ -5,6 +5,7 @@ function runPocketTask(task) {
   let authChecked = false;
   let fabItemOwnership = null;
   let fabCheckoutOfferId;
+  let vaultSessionObserved = false;
   const send = (type, data = {}) => PocketStore.postMessage(JSON.stringify({nonce: task.nonce, type, path: location.pathname, ...data}));
   const finish = (type, data) => { if (!finished) { finished = true; send(type, data); } };
   const notice = text => { if (text !== lastNotice) { lastNotice = text; send('waiting', {message: text}); } };
@@ -28,25 +29,38 @@ function runPocketTask(task) {
     if (reply.error) { finish('error', {message: reply.error}); return; }
     if (requestedActions.has(reply.stage)) {
       permittedActions.add(reply.stage);
-      if (reply.stage === "product" && reply.fabTierVerified === true) task.fabTierVerified = true;
+      if (reply.stage === 'product') {
+        task.productPermitted = true;
+        if (reply.fabTierVerified === true) task.fabTierVerified = true;
+      }
     }
   };
-  function requestAction(stage, button, beforeClick) {
+  function requestAction(stage, button, beforeClick, evidence = {}) {
     if (permittedActions.delete(stage)) {
       beforeClick();
       button.click();
       if (stage === 'submit') send('ordered');
     } else if (!requestedActions.has(stage)) {
       requestedActions.add(stage);
-      send('actionReady', {stage, fabTier: selectedFabTier});
+      const identity = task.item?.vault ? {vaultSku: task.item.vaultSku, accountId: task.accountId} : {};
+      send('actionReady', {stage, fabTier: selectedFabTier, ...identity, ...evidence});
     }
   }
-  async function json(url) {
+  async function json(url, body) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 25000);
     try {
       const credentials = new URL(url, location.href).origin === location.origin ? 'include' : 'omit';
-      const response = await fetch(url, {credentials, headers: {Accept: 'application/json'}, signal: controller.signal});
+      const options = {credentials, headers: {Accept: 'application/json'}, signal: controller.signal};
+      if (body !== undefined) {
+        const cookie = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('egs-csrf='));
+        if (!cookie || credentials !== 'include') throw new Error('Epic 官网页面授权尚未准备好，请重新连接。');
+        options.method = 'POST';
+        options.headers['Content-Type'] = 'application/json';
+        options.headers['x-csrf-token'] = decodeURIComponent(cookie.slice('egs-csrf='.length));
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch(url, options);
       if (!response.ok) throw new Error('请求失败 HTTP ' + response.status + '；请确认登录或完成网页验证');
       return await response.json();
     } finally { clearTimeout(timeout); }
@@ -150,11 +164,110 @@ function runPocketTask(task) {
     }
     return actions.size === 1 ? [...actions][0] : null;
   }
+  async function checkoutDigest(url) {
+    const bytes = new TextEncoder().encode(new URL(url, location.href).href);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  // Observe the official purchase session initiated by the product CTA. We never create the session or expose its token.
+  if (task.item?.vault && task.mode === 'claim' && window === window.top && location.origin === 'https://store.epicgames.com') {
+    const originalFetch = window.fetch;
+    window.fetch = async function(input, options) {
+      const response = await originalFetch.call(this, input, options);
+      if (!clickedGet || vaultSessionObserved || !response.ok || options?.method?.toUpperCase() !== 'POST') return response;
+      try {
+        const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
+        if (url.origin !== location.origin || url.pathname !== '/proxy/api/purchase/session') return response;
+        const lines = JSON.parse(options.body).lineOffers;
+        const [sandboxId, offerId] = task.item.vaultSku.split(':');
+        if (!Array.isArray(lines) || lines.length !== 1 || lines[0].sandboxId !== sandboxId ||
+            lines[0].offerId !== offerId || lines[0].quantity !== 1 || lines[0].giftId || lines[0].isProductBundle) return response;
+        const data = await response.clone().json();
+        const checkout = new URL(data.checkoutUrl, location.href);
+        if (checkout.origin === location.origin && checkout.pathname === '/checkout') {
+          const digest = await checkoutDigest(checkout.href);
+          vaultSessionObserved = true;
+          send('vaultCheckout', {vaultSku:task.item.vaultSku, accountId:task.accountId, checkoutDigest:digest});
+        }
+      } catch { notice('无法核实官网结算会话，请查看官方页面。'); }
+      return response;
+    };
+  }
+  function productPath(url) {
+    return new URL(url).pathname.replace(/^\/[a-z]{2}-[A-Z]{2}(?=\/)/, '');
+  }
+  function vaultSku(scope) {
+    const heading = scope.querySelector('h1');
+    if (!heading || label(heading) !== task.item.title) return '';
+    const matches = new Set();
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      let product;
+      try { product = JSON.parse(script.textContent); } catch { continue; }
+      if (product?.['@type'] !== 'Product' || product.name !== task.item.title ||
+          typeof product.sku !== 'string' || !/^[a-f0-9]{32}:[a-f0-9]{32}$/.test(product.sku) ||
+          typeof product.url !== 'string') continue;
+      const url = new URL(product.url);
+      if (url.origin === 'https://store.epicgames.com' && productPath(url) === productPath(task.item.url)) matches.add(product.sku);
+    }
+    return matches.size === 1 ? [...matches][0] : '';
+  }
+  async function verifyVaultAccount() {
+    const me = await json('/proxy/api/account');
+    if (!task.accountId || me?.id !== task.accountId) throw new Error('Epic 官网登录账号与应用账号不一致，请重新连接账号。');
+  }
+  async function readVaultOffer(sku, checkPrice) {
+    await verifyVaultAccount();
+    const [sandboxId, offerId] = sku.split(':');
+    const offers = [{sandboxId, offerId}];
+    const data = await json('/proxy/api/purchase/offer-entitlements', {offers});
+    const row = Array.isArray(data?.results) && data.results.length === 1 ? data.results[0] : null;
+    if (row?.sandboxId !== sandboxId || row?.offerId !== offerId || !['OWNED', 'AVAILABLE'].includes(row.status))
+      throw new Error('Epic 真实商品拥有状态无法确认，请重新同步。');
+    if (row.status !== 'OWNED' && checkPrice) {
+      const data = await json('/proxy/api/purchase/bulk-pricing', {offers, country:task.country, locale:'en-US'});
+      const price = data?.pricing?.[sku];
+      const expires = Date.parse(price?.discount?.discountEndDate);
+      if (price?.price?.rawPrice !== 0 || price?.price?.type !== 'CLAIM' ||
+          price?.discount?.discountAmountDisplay !== '-100%' || !Number.isFinite(expires) || expires <= Date.now())
+        throw new Error('Epic 未确认该商品当前限时免费，已停止自动领取。');
+    }
+    await verifyVaultAccount();
+    return row.status === 'OWNED' ? 'owned' : 'unowned';
+  }
+  async function inspectVaultProduct(scope) {
+    const sku = vaultSku(scope);
+    if (!sku) { if (task.mode === 'claim') notice('正在等待神秘游戏的真实商品编号'); return; }
+    if (task.item.vaultSku && task.item.vaultSku !== sku && (task.mode !== 'check' || !task.item.cached))
+      throw new Error('神秘游戏真实商品编号已变化，请刷新活动。');
+    if (task.mode === 'check') {
+      const status = await readVaultOffer(sku, false);
+      finish('result', {status, vaultSku:sku, accountId:task.accountId});
+      return;
+    }
+    // The product page's quick-purchase flow may finish without opening a checkout frame.
+    if (clickedGet) {
+      const cta = epicCta(scope) || buttons(scope).find(button => D.labels.owned.test(label(button)));
+      if (cta && D.labels.owned.test(label(cta))) {
+        const status = await readVaultOffer(sku, false);
+        if (status === 'owned') finish('result', {status, vaultSku:sku, accountId:task.accountId});
+      }
+      return;
+    }
+    if (requestedActions.has('product') && !permittedActions.has('product')) return;
+    const cta = epicCta(scope);
+    if (!cta) { notice('正在等待神秘游戏主按钮'); return; }
+    // Re-read the exact offer and price after the durable permit and before the click.
+    const status = await readVaultOffer(sku, true);
+    if (status === 'owned') { finish('result', {status, vaultSku:sku, accountId:task.accountId}); return; }
+    if (vaultSku(scope) !== sku || epicCta(scope) !== cta || !visible(cta) ||
+        !D.labels.claim.test(label(cta)) || cta.disabled) { notice('官网暂未显示可领取按钮，请查看商品页面'); return; }
+    requestAction('product', cta, () => { clickedGet = true; notice('正在打开官方零元结算'); });
+  }
   async function inspectProduct() {
-    const path = url => new URL(url).pathname.replace(/^\/[a-z]{2}-[A-Z]{2}(?=\/)/, '');
-    if (path(location.href) !== path(task.item.url)) return;
+    if (productPath(location.href) !== productPath(task.item.url)) return;
     const scope = productScope();
     if (!scope) return;
+    if (task.item.vault) { await inspectVaultProduct(scope); return; }
     if (task.category === 'fab') {
       if (clickedGet) {
         const currentLicense = scope.querySelector('#license-select');
@@ -201,13 +314,7 @@ function runPocketTask(task) {
       requestAction('product', buy, () => { clickedGet = true; });
       notice('正在打开 Fab 零元结算；首次使用如出现许可协议，请阅读并确认');
     } else {
-      let cta = epicCta(scope);
-      if (!cta && task.item.vault && task.mode === 'check' &&
-          label(scope.querySelector('h1')) === task.item.title) {
-        // Owned layouts may omit the wishlist control. Only use an unambiguous label for read-only checks.
-        const candidates = buttons(scope).filter(button => D.labels.claim.test(label(button)) || D.labels.owned.test(label(button)));
-        if (candidates.length === 1 && D.labels.owned.test(label(candidates[0]))) cta = candidates[0];
-      }
+      const cta = epicCta(scope);
       if (!cta) { notice('正在等待商品主按钮；若网页要求登录或验证，请先完成'); return; }
       const text = label(cta);
       if (D.labels.owned.test(text)) { finish('result', {status: 'owned'}); return; }
@@ -298,17 +405,34 @@ function runPocketTask(task) {
     // Consent, age, and marketing choices belong to the user; never tick them automatically.
     const unchecked = [...scope.querySelectorAll('input[type="checkbox"][required]')].some(x => !x.checked);
     if (unchecked) { notice('请阅读并处理官方许可协议，然后程序会继续'); return; }
+    let evidence = {};
     if (task.category !== 'fab') {
       if (!D.singleEpicOrder(scope.innerText, task.item.title)) {
         notice('结算页未能唯一匹配所选游戏名称，请核对官网订单');
         return;
       }
       if (task.item.vault) {
-        notice('神秘游戏缺少独立商品凭证，请核对官网账号及零元订单后手动确认。');
-        return;
+        // A payment frame is only safe to automate when it can confirm the store account and offer.
+        if (location.origin !== 'https://store.epicgames.com' || !inStoreCheckout ||
+            !task.productPermitted || !task.item.vaultSku) {
+          notice('等待可核实账号的 Epic 官方结算页');
+          return;
+        }
+        if (requestedActions.has('submit') && !permittedActions.has('submit')) return;
+        const status = await readVaultOffer(task.item.vaultSku, true);
+        if (status !== 'unowned') { finish('checkoutComplete'); return; }
+        const digest = await checkoutDigest(location.href);
+        const current = buttons(scope).filter(button => D.labels.submitOrder.test(label(button)));
+        const currentText = scope.innerText;
+        const currentTotal = D.totalState(currentText, task.item.title);
+        const stillFree = currentTotal === 'zero' || (currentTotal === 'missing' && addToLibrary && D.zeroFreeCheckout(currentText) === true);
+        if (current.length !== 1 || current[0] !== submit || submit.disabled || !stillFree ||
+            !D.singleEpicOrder(currentText, task.item.title) ||
+            [...scope.querySelectorAll('input[type="checkbox"][required]')].some(input => !input.checked)) return;
+        evidence = {checkoutDigest:digest};
       }
     }
-    requestAction('submit', submit, () => { ordered = true; });
+    requestAction('submit', submit, () => { ordered = true; }, evidence);
   }
   async function tick() {
     if (finished || busy || !document.body) return;

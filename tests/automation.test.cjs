@@ -3,18 +3,25 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
+const {webcrypto,createHash} = require('node:crypto');
 const fabId = '12345678-abcd-abcd-abcd-123456789012';
 const personalOffer = 'd'.repeat(32);
 const personalCheckout = 'https://www.fab.com/payment/web/purchase?merchantGroup=UE_MKT&offers=1-' + 'c'.repeat(32) + '-' + personalOffer + '--';
 const personalListing = {uid:fabId,licenses:[{slug:'personal',offerId:personalOffer}]};
 const base = path.join(__dirname, '../app/src/main/assets');
+const vaultSandbox = 'a'.repeat(32), vaultOffer = 'b'.repeat(32);
+const vaultSku = vaultSandbox + ':' + vaultOffer;
+const vaultAccount = 'e'.repeat(32);
+const vaultProduct = {'@type':'Product', name:'Test Game', sku:vaultSku, url:'https://store.epicgames.com/p/test-game'};
+const vaultPrice = {price:{rawPrice:0,type:'CLAIM'},discount:{discountAmountDisplay:'-100%',discountEndDate:'2099-01-01T00:00:00Z'}};
+const vaultRow = {sandboxId:vaultSandbox,offerId:vaultOffer,status:'AVAILABLE'};
 function element(text, overrides = {}) {
   return {innerText:text,textContent:text,disabled:false,getBoundingClientRect:()=>({width:100,height:40}),
     querySelector:()=>null,querySelectorAll:()=>[],click(){this.clicks=(this.clicks||0)+1;},...overrides};
 }
 async function run({mode='check',category='pc',ctaText='Get',paymentText=null,library=[],fetchError=false,
   libraryPages=null,failLibraryPage=-1,urlOverride=null,authBody='',itemOverrides={},separatePurchaseCard=false,ambiguousCards=false,
-  storeCheckout=false,submitText='Place Order',fabProduct=false,permitActions=true,accountId='',meUid='user-a',fabTier='personal',selectedTier='Personal',checkoutTier='Personal',fabTierVerified=true,nativeSelect=false,selectedPrice='Free -100%',fabListing=null,topLevel=true,requiredConsent=false,ownedWithoutWishlist=false} = {}) {
+  storeCheckout=false,submitText='Place Order',fabProduct=false,permitActions=true,accountId='',meUid='user-a',fabTier='personal',selectedTier='Personal',checkoutTier='Personal',fabTierVerified=true,nativeSelect=false,selectedPrice='Free -100%',fabListing=null,topLevel=true,requiredConsent=false,ownedWithoutWishlist=false, vaultOptions=null, productPermitted=false} = {}) {
   const messages = [], ticks = [], requests = [];
   let libraryPage = 0;
   let promotionActive = true;
@@ -55,18 +62,33 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
       if(selector==='input[type="checkbox"][required]' && requiredConsent) return [{checked:false}];
       return [];
     }});
-  const doc = {body:storeCheckout&&payment?payment:element(authBody),querySelector:selector=>selector==='main'?main:null,
-    querySelectorAll:selector=>selector.includes('dialog')&&payment?[payment]:[]};
+  const doc = {body:storeCheckout&&payment?payment:element(authBody), cookie:vaultOptions?'egs-csrf=fixture':'',
+    querySelector:selector=>selector==='main'?main:null,
+    querySelectorAll:selector=>selector.startsWith('script[') && vaultOptions ?
+      (vaultOptions.products ?? [vaultProduct]).map(product=>({textContent:JSON.stringify(product)})) :
+      selector.includes('dialog')&&payment?[payment]:[]};
   const url = category==='fab' ? 'https://www.fab.com/listings/12345678-abcd-abcd-abcd-123456789012?lang=en' : 'https://store.epicgames.com/en-US/p/test-game';
-  const context = {console,URL,AbortController,location:new URL(urlOverride || url),document:doc,getComputedStyle:()=>({visibility:'visible',display:'block'}),
+  const context = {console,URL,AbortController,TextEncoder,Uint8Array,crypto:webcrypto,location:new URL(urlOverride || url),document:doc,getComputedStyle:()=>({visibility:'visible',display:'block'}),
     setInterval:fn=>ticks.push(fn),setTimeout:fn=>ticks.push(fn),addEventListener:()=>{},
     clearTimeout:()=>{},
     PocketStore:{postMessage:data=>{
       const message=JSON.parse(data); messages.push(message);
       if (permitActions && message.type==='actionReady') context.PocketStore.onmessage({data:JSON.stringify({type:'actionPermit',nonce:'test',stage:message.stage,fabTierVerified:true})});
     }},
-    fetch:async request=>{
+    fetch:async (request, options)=>{
       requests.push(request);
+      if (vaultOptions && request === '/proxy/api/purchase/session') {
+        return {ok:true,clone:()=>({json:async()=>({checkoutUrl:'https://store.epicgames.com/checkout?session=fixture'})})};
+      }
+      if (vaultOptions && request.startsWith('/proxy/api/')) {
+        const result = value=>({ok:true,json:async()=>value});
+        if (request === '/proxy/api/account') return result({id:vaultOptions.account ?? vaultAccount});
+        assert.equal(options.method,'POST');
+        assert.equal(options.headers['x-csrf-token'],'fixture');
+        assert.deepEqual(JSON.parse(options.body).offers,[{sandboxId:vaultSandbox,offerId:vaultOffer}]);
+        if (request.endsWith('/offer-entitlements')) return result({results:vaultOptions.rows ?? [vaultRow]});
+        if (request.endsWith('/bulk-pricing')) return result({pricing:{[vaultSku]:vaultOptions.price ?? vaultPrice}});
+      }
       if (request.includes('/blades/')) return {ok:true,json:async()=>({isLimitedFreeContent:promotionActive,blockContentType:'listings',
         tiles:[{listing:{uid:'12345678-abcd-abcd-abcd-123456789012',title:'Test asset'}}]})};
       if (request.includes('/users/me')) return {ok:!fetchError,status:fetchError?401:200,json:async()=>({uid:meUid,displayName:'Test Fab'})};
@@ -78,11 +100,12 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
   context.window = context; context.top = topLevel ? context : {};
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(base,'domain.js'),'utf8')+'\n'+fs.readFileSync(path.join(base,'automation.js'),'utf8'), context);
-  context.runPocketTask({nonce:'test',mode,category,country:'CN',accountId,fabTier,fabTierVerified,item:{id:fabId,title:'Test Game',url,...itemOverrides}});
+  context.runPocketTask({nonce:'test',mode,category,country:'CN',accountId,fabTier,fabTierVerified,productPermitted,item:{id:fabId,title:'Test Game',url,...itemOverrides}});
   await ticks[0]();
   if (permitActions) { await ticks[0](); await ticks[0](); }
   return {messages,cta,submit,payment,licenseControl,tick:ticks[0],requests,showFabLibrary:()=>{libraryVisible=true;},
     endPromotion:()=>{promotionActive=false;},
+    purchaseSession:lineOffers=>context.fetch('/proxy/api/purchase/session',{method:'POST',body:JSON.stringify({lineOffers})}),
     permit:stage=>context.PocketStore.onmessage({data:JSON.stringify({type:'actionPermit',nonce:'test',stage})})};
 }
 
@@ -430,14 +453,69 @@ test('Epic cannot submit an unrelated zero total', async () => {
   }
 });
 
-test('vault checkout waits for manual confirmation even when the title and total match', async () => {
-  const result = await run({mode:'claim',itemOverrides:{vault:true},paymentText:'Test Game\nTotal $0.00'});
-  assert.equal(result.submit.clicks,undefined);
-  assert.ok(!result.messages.some(m=>m.stage==='submit'));
+test('vault checks the real store offer instead of using the promotional placeholder or the button label', async () => {
+  const options = {mode:'check',accountId:vaultAccount,itemOverrides:{vault:true},ownedWithoutWishlist:true};
+  const owned = await run({...options,ctaText:'In Library',vaultOptions:{rows:[{...vaultRow,status:'OWNED'}]}});
+  assert.equal(owned.messages[0].status,'owned');
+  assert.equal(owned.messages[0].vaultSku,vaultSku);
+  const unowned = await run({...options,ctaText:'In Library',vaultOptions:{}});
+  assert.equal(unowned.messages[0].status,'unowned');
+  assert.equal(owned.cta.clicks,undefined);
+  assert.equal(unowned.cta.clicks,undefined);
 });
 
-test('vault read-only check recognizes an owned product without a wishlist button', async () => {
-  const result = await run({mode:'check',ctaText:'In Library',ownedWithoutWishlist:true,itemOverrides:{vault:true}});
-  assert.equal(result.messages[0].status,'owned');
-  assert.equal(result.cta.clicks,undefined);
+test('vault rejects account drift, incorrect offers and unknown entitlement states', async () => {
+  for (const vaultOptions of [{account:'other'}, {rows:[{...vaultRow,offerId:'c'.repeat(32)}]}, {rows:[{...vaultRow,status:'UNKNOWN'}]}, {rows:[]}]) {
+    const result = await run({accountId:vaultAccount,itemOverrides:{vault:true},vaultOptions});
+    assert.equal(result.messages[0].type,'error');
+    assert.equal(result.cta.clicks,undefined);
+  }
+});
+
+test('vault product requires its own SKU, two zero-price checks and an explicit permit', async () => {
+  const options = {mode:'claim',accountId:vaultAccount,itemOverrides:{vault:true,vaultSku},vaultOptions:{}};
+  const result = await run(options);
+  assert.equal(result.cta.clicks,1);
+  assert.equal(result.requests.filter(url=>url.endsWith('/bulk-pricing')).length,2);
+  assert.equal(result.messages.find(m=>m.stage==='product').vaultSku,vaultSku);
+  for (const vaultOptions of [{price:{...vaultPrice,price:{rawPrice:1,type:'CLAIM'}}},
+    {price:{...vaultPrice,discount:{discountAmountDisplay:'-100%',discountEndDate:'2020-01-01T00:00:00Z'}}},
+    {products:[{...vaultProduct,url:'https://store.epicgames.com/p/unrelated'}]},
+    {products:[{...vaultProduct,sku:'c'.repeat(32)+':'+vaultOffer}]}]) {
+    const rejected = await run({...options,vaultOptions});
+    assert.equal(rejected.cta.clicks,undefined);
+    assert.ok(!rejected.messages.some(m=>m.stage==='product'));
+  }
+});
+
+test('vault can automatically submit the exact free store checkout after product authorization', async () => {
+  const options = {mode:'claim',accountId:vaultAccount,itemOverrides:{vault:true,vaultSku},vaultOptions:{},
+    storeCheckout:true,urlOverride:'https://store.epicgames.com/checkout?session=fixture',productPermitted:true,
+    submitText:'Add to library',paymentText:'Test Game\nHK$0.00\nThis is free. Add it to your library to get started.'};
+  const result = await run(options);
+  assert.equal(result.submit.clicks,1);
+  assert.equal(result.messages.find(m=>m.stage==='submit').vaultSku,vaultSku);
+  assert.equal(result.messages.find(m=>m.stage==='submit').checkoutDigest,createHash('sha256').update(options.urlOverride).digest('hex'));
+  assert.ok(!result.messages.some(m=>m.status==='owned'));
+  for (const change of [{productPermitted:false},{paymentText:'Wrong Game\nTotal $0.00'},
+    {paymentText:'Test Game\nTotal $1.00'},{vaultOptions:{account:'other'}},{vaultOptions:{rows:[{...vaultRow,status:'OWNED'}]}},
+    {urlOverride:'https://www.epicgames.com/payment/checkout'}]) {
+    const rejected = await run({...options,...change});
+    assert.equal(rejected.submit.clicks,undefined);
+    assert.ok(!rejected.messages.some(m=>m.stage==='submit'));
+  }
+});
+
+
+test('vault observes only the real official purchase session after the authorized product click', async () => {
+  const result = await run({mode:'claim',accountId:vaultAccount,itemOverrides:{vault:true,vaultSku},vaultOptions:{}});
+  const line = {sandboxId:vaultSandbox,offerId:vaultOffer,quantity:1};
+  await result.purchaseSession([{...line,offerId:'c'.repeat(32)}]);
+  await result.purchaseSession([line,line]);
+  assert.equal(result.messages.filter(m=>m.type==='vaultCheckout').length,0);
+  await result.purchaseSession([line]);
+  const message = result.messages.find(m=>m.type==='vaultCheckout');
+  assert.equal(message.checkoutDigest,createHash('sha256').update('https://store.epicgames.com/checkout?session=fixture').digest('hex'));
+  assert.equal(message.vaultSku,vaultSku);
+  assert.ok(!JSON.stringify(message).includes('session=fixture'));
 });

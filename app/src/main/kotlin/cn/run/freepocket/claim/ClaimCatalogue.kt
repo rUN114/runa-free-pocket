@@ -28,11 +28,14 @@ internal class ClaimCatalogue(private val backend: PocketBackend) {
             previousItems.filter { LegacyCatalogState.canShowFabOwnership(it, backend.fabAccount) }.associateBy { it.key }
         } else emptyMap()
         val updatedItems = fresh.distinctBy { it.key }.map { item ->
-            val previous = previousFab[item.key]?.takeIf { it.id == item.id }
+            val previous = if (item.vault && !item.isTeaser && !backend.resetPending && backend.epic.connected()) {
+                previousItems.find { old -> old.key == item.key && old.title == item.title && old.url == item.url &&
+                    old.ownershipAccount == backend.epic.accountId() && old.vaultSku.isNotEmpty() }
+            } else previousFab[item.key]?.takeIf { it.id == item.id }
             if (previous == null) item.copy(status = Ownership.UNKNOWN, fabOwnedTiers = emptySet())
             else item.copy(status = previous.status, checkedAt = previous.checkedAt, cached = true,
                 statusReason = previous.statusReason, ownershipAccount = previous.ownershipAccount,
-                fabOwnedTiers = previous.fabOwnedTiers)
+                fabOwnedTiers = previous.fabOwnedTiers, vaultSku = previous.vaultSku)
         }
         store(previousItems.filter { it.category != category } + updatedItems)
         backend.saveCache()
