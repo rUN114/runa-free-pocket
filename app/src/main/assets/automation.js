@@ -75,9 +75,9 @@ function runPocketTask(task) {
       const data = await json(url);
       if (!Array.isArray(data.results)) throw new Error('Fab 素材库格式已变化，无法确认拥有状态');
       for (const entry of data.results) {
-        if (entry.uid) owned.add(entry.uid);
-        const listingId = entry.listing?.uid;
-        if (!listingId) continue;
+        const listingId = entry?.listing?.uid;
+        if (typeof listingId !== 'string' || !listingId.trim())
+          throw new Error('Fab 素材库缺少商品标识，暂不能判断拥有状态');
         owned.add(listingId);
         const licenses = entry.entitlement?.licenses;
         if (!Array.isArray(licenses)) continue;
@@ -201,7 +201,13 @@ function runPocketTask(task) {
       requestAction('product', buy, () => { clickedGet = true; });
       notice('正在打开 Fab 零元结算；首次使用如出现许可协议，请阅读并确认');
     } else {
-      const cta = epicCta(scope);
+      let cta = epicCta(scope);
+      if (!cta && task.item.vault && task.mode === 'check' &&
+          label(scope.querySelector('h1')) === task.item.title) {
+        // Owned layouts may omit the wishlist control. Only use an unambiguous label for read-only checks.
+        const candidates = buttons(scope).filter(button => D.labels.claim.test(label(button)) || D.labels.owned.test(label(button)));
+        if (candidates.length === 1 && D.labels.owned.test(label(candidates[0]))) cta = candidates[0];
+      }
       if (!cta) { notice('正在等待商品主按钮；若网页要求登录或验证，请先完成'); return; }
       const text = label(cta);
       if (D.labels.owned.test(text)) { finish('result', {status: 'owned'}); return; }
@@ -243,32 +249,38 @@ function runPocketTask(task) {
       buttons(scope).some(button => D.labels.continueBrowsing.test(label(button)));
     if (heading || currentReceipt) { finish('checkoutComplete'); return; }
     if (ordered) return;
-    const submit = buttons(scope).find(b => D.labels.submitOrder.test(label(b)));
+    const candidates = buttons(scope).filter(b => D.labels.submitOrder.test(label(b)));
+    if (candidates.length !== 1) return;
+    const submit = candidates[0];
     const addToLibrary = submit && /^(add to library|加入库|添加到库)$/i.test(label(submit));
     if (task.category === 'fab') {
       const orderLicense = scope.querySelector('#license-select');
       let orderTier = orderLicense ? D.fabTier(licenseText(orderLicense)) : D.fabCheckoutTier(scope.innerText);
-      // Fab's compact free checkout omits the tier label. Match its single offer to the official listing.
-      if (!orderLicense && !orderTier && inFabCheckout && task.accountId && task.fabTierVerified && addToLibrary &&
-          !/\b(?:licen[sc]e|personal|professional)\b|许可|授权|个人|专业/i.test(scope.innerText) &&
-          D.zeroFreeCheckout(scope.innerText) === true) {
-        const url = new URL(location.href);
-        const offers = url.searchParams.getAll('offers');
-        const offer = offers.length === 1 && /^1-[0-9a-f]{32}-([0-9a-f]{32})--$/i.exec(offers[0]);
-        if (url.origin === 'https://www.fab.com' && url.searchParams.getAll('merchantGroup').join() === 'UE_MKT' && offer) {
-          if (fabCheckoutOfferId === undefined) {
-            fabCheckoutOfferId = await fabListingOfferId();
-            return; // Re-read the page on the next tick before requesting or using a permit.
-          }
-          if (offer[1].toLowerCase() === fabCheckoutOfferId) orderTier = task.fabTier;
-        }
+      const url = new URL(location.href);
+      const offers = url.searchParams.getAll('offers');
+      const offer = offers.length === 1 && /^1-[0-9a-f]{32}-([0-9a-f]{32})--$/i.exec(offers[0]);
+      if (!inFabCheckout || url.origin !== 'https://www.fab.com' || !task.accountId || !task.fabTierVerified ||
+          !offer || url.searchParams.getAll('merchantGroup').join() !== 'UE_MKT') {
+        notice('无法确认 Fab 商品报价或许可，请核实官网订单');
+        return;
       }
+      if (fabCheckoutOfferId === undefined) {
+        fabCheckoutOfferId = await fabListingOfferId();
+        return;
+      }
+      if (offer[1].toLowerCase() !== fabCheckoutOfferId) {
+        notice('Fab 结算报价与选中商品或档位不符，已暂停');
+        return;
+      }
+      if (!orderLicense && !orderTier && addToLibrary &&
+          !/\b(?:licen[sc]e|personal|professional)\b|许可|授权|个人|专业/i.test(scope.innerText) &&
+          D.zeroFreeCheckout(scope.innerText) === true) orderTier = task.fabTier;
       if (!task.fabTier || !task.fabTierVerified || orderTier !== task.fabTier) {
         notice('商品页许可尚未确认，或结算许可缺失、不明确、与所选档位不一致；已暂停自动提交');
         return;
       }
     }
-    if (!submit || submit.disabled) return;
+    if (submit.disabled) return;
     const totalState = D.totalState(scope.innerText, task.item.title);
     let free = null;
     if (totalState === 'zero') free = true;
@@ -286,6 +298,16 @@ function runPocketTask(task) {
     // Consent, age, and marketing choices belong to the user; never tick them automatically.
     const unchecked = [...scope.querySelectorAll('input[type="checkbox"][required]')].some(x => !x.checked);
     if (unchecked) { notice('请阅读并处理官方许可协议，然后程序会继续'); return; }
+    if (task.category !== 'fab') {
+      if (!D.singleEpicOrder(scope.innerText, task.item.title)) {
+        notice('结算页未能唯一匹配所选游戏名称，请核对官网订单');
+        return;
+      }
+      if (task.item.vault) {
+        notice('神秘游戏缺少独立商品凭证，请核对官网账号及零元订单后手动确认。');
+        return;
+      }
+    }
     requestAction('submit', submit, () => { ordered = true; });
   }
   async function tick() {

@@ -7,10 +7,12 @@ import cn.run.freepocket.StoreMessagePolicy
 import cn.run.freepocket.data.LegacyCatalogState
 import cn.run.freepocket.data.PocketBackend
 import cn.run.freepocket.domain.CatalogRules
+import cn.run.freepocket.model.Availability
 import cn.run.freepocket.model.CatalogItem
 import cn.run.freepocket.model.Category
 import cn.run.freepocket.model.FabTier
 import cn.run.freepocket.model.Ownership
+import cn.run.freepocket.model.SUPPORTED_COUNTRIES
 import cn.run.freepocket.web.BrowserRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -94,7 +96,11 @@ internal class ClaimCoordinator(
                 }
                 "country" -> {
                     val country = command.getString("country")
-                    if (country !in listOf("CN", "HK", "TW", "US", "JP", "GB", "DE")) return
+                    if (country !in SUPPORTED_COUNTRIES) {
+                        message = "地区暂不支持，请选用 CN、HK、TW、US、JP、GB 或 DE。"
+                        publish()
+                        return
+                    }
                     backend.country = country
                     backend.items = JSONArray()
                     backend.updated = JSONObject()
@@ -127,7 +133,8 @@ internal class ClaimCoordinator(
                 }
                 "check" -> {
                     if (!connected(category)) tasks.add(ClaimTask(TaskMode.AUTH, category))
-                    tasks.add(syncTask(category))
+                    if (category == Category.PC) tasks.add(ClaimTask(TaskMode.DISCOVER, category))
+                    tasks.add(syncTask(category, checkVaultPages = true))
                 }
                 "claim" -> {
                     if (!journalAvailable()) return
@@ -173,7 +180,9 @@ internal class ClaimCoordinator(
     }
 
     private fun connected(category: Category): Boolean = if (category == Category.FAB) backend.fabAccount.optBoolean("connected") else backend.epic.connected()
-    private fun syncTask(category: Category, forClaim: Boolean = false) = ClaimTask(if (category == Category.FAB) TaskMode.SYNC_FAB else TaskMode.SYNC_EPIC, category, forClaim = forClaim)
+    private fun syncTask(category: Category, forClaim: Boolean = false, checkVaultPages: Boolean = false) =
+        ClaimTask(if (category == Category.FAB) TaskMode.SYNC_FAB else TaskMode.SYNC_EPIC,
+            category, forClaim = forClaim, checkVaultPages = checkVaultPages)
 
     private fun queueBatch(resumeFabCheckout: Boolean = false) {
         for (wire in journal!!.categories()) {
@@ -233,7 +242,13 @@ internal class ClaimCoordinator(
             if (journal?.running() == true) {
                 journal!!.finish()
                 if (!saveJournal()) return
-                completionNote = "本次领取处理已结束，请查看领取记录；待核实项目不会重复自动下单。"
+                val entries = journal!!.current()!!.getJSONArray("entries")
+                val unresolved = (0 until entries.length()).map { entries.getJSONObject(it) }
+                    .firstOrNull { it.optString("status") in setOf("uncertain", "failed") }
+                val errors = journal!!.current()!!.getJSONObject("errors")
+                completionNote = unresolved?.getString("reason")
+                    ?: errors.keys().asSequence().map { errors.getString(it) }.firstOrNull()
+                    ?: "本次领取处理已结束，请查看领取记录。"
             }
             message = completionNote.ifEmpty { "活动已更新。连接账号后，拥有状态会自动同步。" }
             publish()
@@ -254,6 +269,7 @@ internal class ClaimCoordinator(
             if (uncertain && category == Category.FAB) continue
             val precheck = !uncertain && entry.optBoolean("pageCheck")
             val mode = when {
+                uncertain && item.catalogItems.isEmpty() -> TaskMode.CHECK
                 uncertain -> TaskMode.VERIFY_EPIC
                 precheck -> TaskMode.CHECK
                 else -> TaskMode.CLAIM
@@ -398,15 +414,38 @@ internal class ClaimCoordinator(
 
     private fun requestEpicOwnership(nonce: String) {
         val task = active ?: return
-        val requested = ClaimCatalogue.encode(catalogue.items().filter { it.category == task.category })
+        val items = catalogue.items().filter { it.category == task.category }
+        // A vault slot has no per-game entitlement. Use the revealed product page, never the slot's shared grant.
+        if (task.mode == TaskMode.SYNC_EPIC && task.category == Category.PC && items.any { it.vault }) {
+            if (task.checkVaultPages) {
+                val now = System.currentTimeMillis()
+                for (item in items.filter { it.vault && !it.isTeaser &&
+                    CatalogRules.availabilityAt(it, now) == Availability.ACTIVE }) {
+                    tasks.add(ClaimTask(TaskMode.CHECK, task.category, item))
+                    total++
+                }
+            }
+            if (items.all { it.vault }) {
+                epicError = ""
+                completionNote = "神秘游戏活动已更新。点击同步库存可查看官网商品页，领取前会重新核实。"
+                completed++
+                next()
+                return
+            }
+        }
+        val requested = ClaimCatalogue.encode(items.filterNot { it.vault })
         work.launch {
             try {
                 val result = backend.epic.readOwnership(requested)
                 if (!current(nonce)) return@launch
+                if (result.snapshot.getString("accountId") != backend.epic.accountId()) {
+                    syncFailed("Epic 库存账号与当前账号不一致")
+                    return@launch
+                }
                 backend.epic.save(result.session)
                 epicError = ""
                 catalogue.applyOwnership(result.snapshot, true, task.category)
-                if (task.forClaim && !bindBatchAccount(task.category)) return@launch
+                if (!bindBatchAccount(task.category)) return@launch
                 completionNote = "拥有状态已同步：${backend.epic.displayName()}。已拥有的项目会跳过。"
                 val key = task.item?.key
                 if (key != null) {
@@ -474,6 +513,23 @@ internal class ClaimCoordinator(
                     val key = task.item?.key ?: return
                     val status = data.getString("status")
                     val fab = task.category == Category.FAB
+                    if (!fab && status == "owned" && task.item!!.catalogItems.isNotEmpty()) {
+                        task.mode = TaskMode.VERIFY_EPIC
+                        startActive()
+                        return
+                    }
+                    if (!fab && status == "owned" && task.item!!.catalogItems.isEmpty()) {
+                        completionNote = "官网显示已在库中，缺少独立库存凭证，请在官网核实。"
+                        catalogue.find(key)?.let { catalogue.update(it.copy(status = Ownership.UNKNOWN,
+                            checkedAt = null, cached = false, statusReason = completionNote)) }
+                        if (journal?.running() == true) {
+                            journal!!.result(key, "pageOwned", completionNote)
+                            if (!saveJournal()) return
+                        }
+                        completed++
+                        next()
+                        return
+                    }
                     val item = catalogue.find(key)?.let {
                         it.copy(status = Ownership.fromWire(status), checkedAt = System.currentTimeMillis(), cached = false,
                             statusReason = if (fab) "Fab 素材库已核实" else "官方商品页面已核实",
@@ -481,7 +537,9 @@ internal class ClaimCoordinator(
                             fabOwnedTiers = if (fab && status == "owned") FabTier.readOwned(data.optJSONArray("fabOwnedTiers")) else emptySet())
                     }
                     if (item != null) catalogue.update(item)
-                    if (!recordBatchItem(item, status, data.optString("message", "官方页面及库存已核实"))) return
+                    if (item?.vault == true && journal?.running() != true && epicError.isEmpty())
+                        completionNote = "已核实神秘游戏的官网商品页。"
+                    if (!recordBatchItem(item, status, data.optString("message", item?.statusReason ?: "官方页面已核实"))) return
                     completed++; next()
                 }
                 "checkoutComplete" -> retry()
@@ -515,6 +573,18 @@ internal class ClaimCoordinator(
         if (task.mode != TaskMode.CLAIM || journal?.running() != true) return
         if (!bindBatchAccount(task.category)) return
         val stage = data.getString("stage")
+        if (!CatalogRules.claimableNow(item, System.currentTimeMillis())) {
+            fail("活动已结束或暂不可领取，请刷新活动。")
+            return
+        }
+        if (stage == "submit" && !task.productPermitted) {
+            fail("尚未确认本次商品页，已停止提交。")
+            return
+        }
+        if (stage == "submit" && item.vault) {
+            onBrowserStatus("神秘游戏缺少独立商品凭证，请核对官网账号及零元订单后手动确认。")
+            return
+        }
         if (task.category == Category.FAB) {
             if (stage == "product") {
                 if (task.fabTier != data.getString("fabTier")) { fail("商品页许可与所选档位不一致，未打开结算。"); return }
@@ -537,7 +607,10 @@ internal class ClaimCoordinator(
             return
         }
         // The host installs this same-nonce script before delivering the permit to the page.
-        if (task.category == Category.FAB && stage == "product") showActiveBrowser(task)
+        if (stage == "product") {
+            task.productPermitted = true
+            if (task.category == Category.FAB) showActiveBrowser(task)
+        }
         reply(JSONObject().put("fabTierVerified", task.fabTierVerified).put("type", "actionPermit").put("nonce", task.nonce).put("stage", stage))
     }
 
@@ -648,6 +721,7 @@ internal class ClaimCoordinator(
         val task = active ?: run { back(); return }
         if (task.mode == TaskMode.AUTHORIZING) return
         cancelPendingVerification()
+        task.productPermitted = false
         if (task.item != null) {
             task.mode = if (task.category == Category.FAB || task.item!!.catalogItems.isEmpty()) TaskMode.CHECK else TaskMode.VERIFY_EPIC
             task.fabTierVerified = false

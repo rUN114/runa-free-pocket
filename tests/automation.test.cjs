@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
+const fabId = '12345678-abcd-abcd-abcd-123456789012';
+const personalOffer = 'd'.repeat(32);
+const personalCheckout = 'https://www.fab.com/payment/web/purchase?merchantGroup=UE_MKT&offers=1-' + 'c'.repeat(32) + '-' + personalOffer + '--';
+const personalListing = {uid:fabId,licenses:[{slug:'personal',offerId:personalOffer}]};
 const base = path.join(__dirname, '../app/src/main/assets');
 function element(text, overrides = {}) {
   return {innerText:text,textContent:text,disabled:false,getBoundingClientRect:()=>({width:100,height:40}),
@@ -10,7 +14,7 @@ function element(text, overrides = {}) {
 }
 async function run({mode='check',category='pc',ctaText='Get',paymentText=null,library=[],fetchError=false,
   libraryPages=null,failLibraryPage=-1,urlOverride=null,authBody='',itemOverrides={},separatePurchaseCard=false,ambiguousCards=false,
-  storeCheckout=false,submitText='Place Order',fabProduct=false,permitActions=true,accountId='',meUid='user-a',fabTier='personal',selectedTier='Personal',checkoutTier='Personal',fabTierVerified=true,nativeSelect=false,selectedPrice='Free -100%',fabListing=null,topLevel=true,requiredConsent=false} = {}) {
+  storeCheckout=false,submitText='Place Order',fabProduct=false,permitActions=true,accountId='',meUid='user-a',fabTier='personal',selectedTier='Personal',checkoutTier='Personal',fabTierVerified=true,nativeSelect=false,selectedPrice='Free -100%',fabListing=null,topLevel=true,requiredConsent=false,ownedWithoutWishlist=false} = {}) {
   const messages = [], ticks = [], requests = [];
   let libraryPage = 0;
   let promotionActive = true;
@@ -20,6 +24,10 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
     {getAttribute:()=>null,tagName:nativeSelect?'SELECT':'BUTTON',selectedOptions:[element(selectedTier+' '+selectedPrice)]});
   const main = element('', {querySelector: selector => selector==='h1' ? h1 : selector==='#license-select'?licenseControl:cta});
   h1.parentElement = main;
+  if (ownedWithoutWishlist) {
+    main.querySelector = selector => selector==='h1' ? h1 : null;
+    main.querySelectorAll = selector => selector.startsWith('button') ? [cta] : [];
+  }
   if (separatePurchaseCard) {
     h1.parentElement = element('', {parentElement:main});
     const wishlist = element('Wishlist');
@@ -70,7 +78,7 @@ async function run({mode='check',category='pc',ctaText='Get',paymentText=null,li
   context.window = context; context.top = topLevel ? context : {};
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(base,'domain.js'),'utf8')+'\n'+fs.readFileSync(path.join(base,'automation.js'),'utf8'), context);
-  context.runPocketTask({nonce:'test',mode,category,country:'CN',accountId,fabTier,fabTierVerified,item:{id:'12345678-abcd-abcd-abcd-123456789012',url,...itemOverrides}});
+  context.runPocketTask({nonce:'test',mode,category,country:'CN',accountId,fabTier,fabTierVerified,item:{id:fabId,title:'Test Game',url,...itemOverrides}});
   await ticks[0]();
   if (permitActions) { await ticks[0](); await ticks[0](); }
   return {messages,cta,submit,payment,licenseControl,tick:ticks[0],requests,showFabLibrary:()=>{libraryVisible=true;},
@@ -93,7 +101,7 @@ test('Fab waits without rereading the offer and checks it again before opening c
 });
 
 test('claim actions wait for the native durable checkpoint before any click', async () => {
-  const result=await run({mode:'claim',paymentText:'Total $0.00',permitActions:false});
+  const result=await run({mode:'claim',paymentText:'Test Game\nTotal $0.00',permitActions:false});
   assert.equal(result.cta.clicks,undefined);assert.equal(result.submit.clicks,undefined);
   assert.ok(result.messages.some(m=>m.type==='actionReady'&&m.stage==='submit'));
   result.permit('product');result.permit('submit');await result.tick();await result.tick();
@@ -102,13 +110,13 @@ test('claim actions wait for the native durable checkpoint before any click', as
 });
 
 test('checkout rechecks price after the checkpoint reply rather than clicking a stale zero total', async () => {
-  const result=await run({mode:'claim',paymentText:'Total $0.00',permitActions:false});
+  const result=await run({mode:'claim',paymentText:'Test Game\nTotal $0.00',permitActions:false});
   result.payment.innerText='Total $5.00';result.permit('submit');await result.tick();
   assert.equal(result.submit.clicks,undefined);assert.ok(result.messages.some(m=>m.type==='blocked'));
 });
 
 test('Fab identity changes stop both the product action and the checkout submit', async () => {
-  for (const options of [{fabProduct:true}, {storeCheckout:true,urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:'Total $0.00'}]) {
+  for (const options of [{fabProduct:true}, {storeCheckout:true,urlOverride:personalCheckout,fabListing:personalListing,paymentText:'Test Game\nTotal $0.00'}]) {
     const result=await run({mode:'claim',category:'fab',accountId:'user-a',meUid:'user-b',...options});
     assert.equal(result.cta.clicks,undefined);assert.equal(result.submit.clicks,undefined);
     assert.ok(result.messages.some(message=>message.type==='error'));
@@ -116,7 +124,7 @@ test('Fab identity changes stop both the product action and the checkout submit'
 });
 
 test('Fab checkout preserves one-time submission for the bound account', async () => {
-  const result=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:'Total $0.00'});
+  const result=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,urlOverride:personalCheckout,fabListing:personalListing,paymentText:'Test Game\nTotal $0.00'});
   assert.equal(result.submit.clicks,1);await result.tick();assert.equal(result.submit.clicks,1);
 });
 test('Epic: main CTA confirms owned without touching checkout', async () => {
@@ -127,7 +135,7 @@ test('Epic: a Get CTA means unowned in check mode, without clicking', async () =
   const result = await run(); assert.equal(result.messages[0].status,'unowned'); assert.equal(result.cta.clicks,undefined);
 });
 test('Epic: paid main CTA is never clicked', async () => {
-  const result = await run({mode:'claim',ctaText:'Buy Now',paymentText:'Total $0.00'});
+  const result = await run({mode:'claim',ctaText:'Buy Now',paymentText:'Test Game\nTotal $0.00'});
   assert.equal(result.messages[0].status,'expired'); assert.equal(result.cta.clicks,undefined);
   assert.equal(result.submit.clicks,undefined);
 });
@@ -152,13 +160,13 @@ test('checkout: nonzero total stops automation', async () => {
   assert.equal(result.submit.clicks,undefined); assert.ok(result.messages.some(m=>m.type==='blocked'));
 });
 test('checkout: a zero total submits once, and never marks owned from the click', async () => {
-  const result = await run({mode:'claim',paymentText:'Total $0.00'}); await result.tick();
+  const result = await run({mode:'claim',paymentText:'Test Game\nTotal $0.00'}); await result.tick();
   assert.equal(result.submit.clicks,1); assert.ok(result.messages.some(m=>m.type==='ordered'));
   assert.ok(!result.messages.some(m=>m.status==='owned'));
 });
 test('current Epic checkout: explicit zero-price free card submits Add to library once', async () => {
   const result=await run({mode:'claim',storeCheckout:true,submitText:'Add to library',urlOverride:'https://store.epicgames.com/checkout',
-    paymentText:'Bad Cheese\nHK$0.00\nThis is free. Add it to your library to get started.'});
+    itemOverrides:{title:'Bad Cheese'},paymentText:'Bad Cheese\nHK$0.00\nThis is free. Add it to your library to get started.'});
   await result.tick();
   assert.equal(result.submit.clicks,1);
   assert.ok(result.messages.some(message=>message.type==='ordered'));
@@ -173,8 +181,8 @@ test('current Epic checkout: nonzero or malformed free-card amounts never submit
 });
 test('Fab checkout: exact official free checkout submits once and rejects other paths', async () => {
   for (const paymentPath of ['/payment/web/purchase','/unrelated']) {
-    const result=await run({mode:'claim',category:'fab',storeCheckout:true,submitText:'Add to library',
-      urlOverride:'https://www.fab.com'+paymentPath,
+    const result=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,submitText:'Add to library',
+      urlOverride:personalCheckout.replace('/payment/web/purchase',paymentPath),fabListing:personalListing,
       paymentText:'Ready Map Vol 2\nHK$0.00\nThis is free. Add it to your library to get started.'});
     await result.tick();
     assert.equal(result.submit.clicks,paymentPath==='/payment/web/purchase'?1:undefined);
@@ -183,8 +191,8 @@ test('Fab checkout: exact official free checkout submits once and rejects other 
 });
 
 test('Fab checkout: nonzero amounts never submit', async () => {
-  const result=await run({mode:'claim',category:'fab',storeCheckout:true,submitText:'Add to library',
-    urlOverride:'https://www.fab.com/payment/web/purchase',
+  const result=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,submitText:'Add to library',
+    urlOverride:personalCheckout,fabListing:personalListing,
     paymentText:'Material\nHK$0.01\nThis is free. Add it to your library to get started.'});
   assert.equal(result.submit.clicks,undefined);
   assert.ok(result.messages.some(message=>message.type==='blocked'));
@@ -282,7 +290,7 @@ test('Fab repeated cursors fail explicitly instead of repeatedly loading the lib
 });
 test('upcoming or expired tasks cannot click Get or place even a zero order', async () => {
   for (const itemOverrides of [{availability:'upcoming'}, {start:'2099-01-01T00:00:00Z'}, {end:'2000-01-01T00:00:00Z'}]) {
-    const result=await run({mode:'claim',paymentText:'Total $0.00',itemOverrides});
+    const result=await run({mode:'claim',paymentText:'Test Game\nTotal $0.00',itemOverrides});
     assert.equal(result.messages[0].type,'blocked');
     assert.equal(result.cta.clicks,undefined);
     assert.equal(result.submit.clicks,undefined);
@@ -298,15 +306,15 @@ test('Fab refuses a missing or mismatched product license before opening checkou
 });
 test('Fab rejects unknown and mismatched checkout tiers even with a zero total',async()=>{
  for(const tier of ['Professional','Personal Professional']) {
- const r=await run({mode:'claim',category:'fab',storeCheckout:true,checkoutTier:tier,
- urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:'Total $0.00'});
+ const r=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,checkoutTier:tier,
+ urlOverride:personalCheckout,fabListing:personalListing,paymentText:'Test Game\nTotal $0.00'});
  assert.equal(r.submit.clicks,undefined);
  }
 });
 
 test('Fab checkout without this task native product-license confirmation cannot submit',async()=>{
- const r=await run({mode:'claim',category:'fab',storeCheckout:true,fabTierVerified:false,checkoutTier:'',
- urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:'Total $0.00'});
+ const r=await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,fabTierVerified:false,checkoutTier:'',
+ urlOverride:personalCheckout,fabListing:personalListing,paymentText:'Test Game\nTotal $0.00'});
  assert.equal(r.submit.clicks,undefined);
  assert.ok(!r.messages.some(m=>m.type==='actionReady'&&m.stage==='submit'));
 });
@@ -333,15 +341,15 @@ test('Fab native select reads only the selected option for the tier and free pri
 
 
 test('Fab missing checkout license cannot rely on product approval alone', async () => {
-  const r = await run({mode:'claim',category:'fab',storeCheckout:true,checkoutTier:'',
-    urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:'Total $0.00'});
+  const r = await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,checkoutTier:'',
+    urlOverride:personalCheckout,fabListing:personalListing,paymentText:'Test Game\nTotal $0.00'});
   assert.equal(r.submit.clicks, undefined);
   assert.ok(r.messages.some(m => m.type==='waiting' && /许可/.test(m.message)));
 });
 test('Fab checkout without a selector accepts only an explicit matching summary', async () => {
   for (const summary of ['License: Personal', 'License: Professional', 'Personal\nProfessional', 'Personal', 'License: Personal\nLicense: Personal']) {
-    const r = await run({mode:'claim',category:'fab',storeCheckout:true,checkoutTier:'',
-      urlOverride:'https://www.fab.com/payment/web/purchase',paymentText:summary+'\nTotal $0.00'});
+    const r = await run({mode:'claim',category:'fab',accountId:'user-a',storeCheckout:true,checkoutTier:'',
+      urlOverride:personalCheckout,fabListing:personalListing,paymentText:summary+'\nTotal $0.00'});
     assert.equal(r.submit.clicks, summary==='License: Personal' ? 1 : undefined);
   }
 });
@@ -362,6 +370,7 @@ test('Fab free checkout binds the single official offer to the requested listing
   assert.equal(accepted.submit.clicks,1);
   for (const override of [
     {urlOverride:url.replace(professional,personal)},
+    {urlOverride:url.replace(professional,personal),checkoutTier:'Professional'},
     {urlOverride:url+'&offers='+offers},
     {urlOverride:url+','+offers},
     {urlOverride:url.replace('offers=1-','offers=2-')},
@@ -399,10 +408,36 @@ test('checkout explains missing, ambiguous and unreadable totals without submitt
 
 test('checkout requests identify the page path and product progress does not imply an order', async () => {
   const checkout = await run({mode:'claim',storeCheckout:true,
-    urlOverride:'https://store.epicgames.com/checkout',paymentText:'Total $0.00'});
+    urlOverride:'https://store.epicgames.com/checkout',paymentText:'Test Game\nTotal $0.00'});
   assert.equal(checkout.messages.find(m=>m.type==='actionReady'&&m.stage==='submit').path,'/checkout');
   const product = await run({mode:'claim'});
   assert.equal(product.cta.clicks,1);
   assert.ok(product.messages.some(m=>m.type==='waiting'&&/正在打开官方结算/.test(m.message)));
   assert.ok(!product.messages.some(m=>m.type==='ordered'));
+});
+
+test('Fab malformed acquired rows cannot provide positive or negative ownership', async () => {
+  for (const row of [{}, {uid:fabId}, {listing:{uid:''}}]) {
+    const result = await run({category:'fab',library:[row]});
+    assert.equal(result.messages[0].type,'error');
+  }
+});
+test('Epic cannot submit an unrelated zero total', async () => {
+  for (const order of ['Another Game', 'Test Game\nAnother Game', 'Test Game\nUSD Game', 'Test Game\n$100 Dollar Game']) {
+    const result = await run({mode:'claim',paymentText:order+'\nTotal $0.00'});
+    assert.equal(result.submit.clicks,undefined);
+    assert.ok(!result.messages.some(m=>m.stage==='submit'));
+  }
+});
+
+test('vault checkout waits for manual confirmation even when the title and total match', async () => {
+  const result = await run({mode:'claim',itemOverrides:{vault:true},paymentText:'Test Game\nTotal $0.00'});
+  assert.equal(result.submit.clicks,undefined);
+  assert.ok(!result.messages.some(m=>m.stage==='submit'));
+});
+
+test('vault read-only check recognizes an owned product without a wishlist button', async () => {
+  const result = await run({mode:'check',ctaText:'In Library',ownedWithoutWishlist:true,itemOverrides:{vault:true}});
+  assert.equal(result.messages[0].status,'owned');
+  assert.equal(result.cta.clicks,undefined);
 });

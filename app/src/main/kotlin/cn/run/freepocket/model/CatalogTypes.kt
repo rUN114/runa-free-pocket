@@ -2,6 +2,8 @@ package cn.run.freepocket.model
 
 import org.json.JSONArray
 
+internal val SUPPORTED_COUNTRIES = setOf("CN", "HK", "TW", "US", "JP", "GB", "DE")
+
 enum class Category(val wire: String) {
     PC("pc"), ANDROID("android"), FAB("fab");
 

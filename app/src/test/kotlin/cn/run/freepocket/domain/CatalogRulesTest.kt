@@ -30,6 +30,31 @@ class CatalogRulesTest {
     private fun response(vararg games: JSONObject) = JSONObject().put("data", JSONObject().put("Catalog",
         JSONObject().put("searchStore", JSONObject().put("elements", JSONArray(games.toList())))))
 
+    @Test fun dailyVaultNeverUsesSharedInventoryOrPromotesACachedTeaser() {
+        val day = 86_400_000L
+        fun vault(index: Int, revealed: Boolean): JSONObject {
+            val row = game().put("id", "slot-$index").put("urlSlug", "holidaysale-mysterygame$index-2026")
+                .put("title", if (revealed) "Game $index" else "Mystery Game $index")
+                .put("productSlug", if (revealed) "game-$index" else "[]").put("catalogNs", JSONObject())
+            row.getJSONObject("promotions").getJSONArray("promotionalOffers").getJSONObject(0)
+                .getJSONArray("promotionalOffers").getJSONObject(0)
+                .put("startDate", now + day * index).put("endDate", now + day * (index + 1))
+            return row
+        }
+        repeat(15) { dayIndex ->
+            val time = now + day * dayIndex
+            val rows = CatalogRules.parsePc(response(vault(dayIndex + 1, false), vault(dayIndex, true)), time)
+            val live = rows.single { it.title == "Game $dayIndex" }
+            assertTrue(live.catalogItems.isEmpty())
+            assertTrue(live.url.endsWith("/game-$dayIndex"))
+            assertTrue(CatalogRules.claimableNow(live, time))
+            assertFalse(CatalogRules.claimableNow(live, time + day))
+            val teaser = CatalogItem.fromJson(rows.single { it != live }.toJson())
+            assertFalse(CatalogRules.claimableNow(teaser, time + day))
+            assertFalse(cn.run.freepocket.data.LegacyCatalogState.claimableNow(teaser.toJson(), time + day))
+        }
+    }
+
     @Test fun modelReadsLegacyNumericPriceAndDatesAndWritesAutomationCompatibleIsoDates() {
         val wire = item("part").toJson().put("originalPrice", 40).put("start", now - 1)
             .put("end", "2026-10-22T15:00:00Z").put("checkedAt", now).put("cached", true)

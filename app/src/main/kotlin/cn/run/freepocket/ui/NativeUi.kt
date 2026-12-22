@@ -24,6 +24,8 @@ internal fun Category.label(context: Context): String = context.getString(when (
 })
 
 internal fun CatalogItem.ownershipLabel(context: Context): String {
+    if (isTeaser) return "尚未揭晓 · 暂不可领取"
+    if (vault && status == Ownership.UNKNOWN && checkedAt == null) return "拥有状态待官网核实"
     val resource = when (status) {
         Ownership.OWNED -> if (category == Category.FAB) R.string.native_fab_owned else R.string.native_owned
         Ownership.UNOWNED -> R.string.native_unowned
@@ -46,7 +48,9 @@ internal fun CatalogItem.ownershipLabel(context: Context): String {
 
 internal fun CatalogItem.deadlineLabel(context: Context, now: Long): String = when (CatalogRules.availabilityAt(this, now)) {
     Availability.EXPIRED -> context.getString(R.string.native_expired)
-    Availability.UPCOMING -> context.getString(R.string.native_starts, start?.let(::localTime) ?: context.getString(R.string.native_deadline_unknown))
+    Availability.UPCOMING -> if (isTeaser && start != null) {
+        if (now < start) "揭晓时间 · ${localTime(start)}" else "等待官网更新，请刷新活动"
+    } else context.getString(R.string.native_starts, start?.let(::localTime) ?: context.getString(R.string.native_deadline_unknown))
     Availability.ACTIVE -> end?.let {
         val remaining = it - now
         val (resource, unit) = when {

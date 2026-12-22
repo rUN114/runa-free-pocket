@@ -103,7 +103,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 publish()
                 val last = data.updated.optLong(category.wire)
                 if (last == 0L || System.currentTimeMillis() - last >= 300000) send("refresh")
-                else if (account(category).connected && currentItems().any { it.status.wire == "unknown" || it.cached }) send("check")
+                else if (account(category).connected && currentItems().any {
+                    !it.vault && (it.status.wire == "unknown" || it.cached)
+                }) send(if (category == Category.PC) "refresh" else "check")
             }
             is PocketAction.ItemSelected -> {
                 if (action.selected && currentItems().any { it.key == action.key && CatalogRules.claimableNow(it, System.currentTimeMillis()) }) selected.add(action.key)
@@ -186,7 +188,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val data = backend ?: return
         if (engine.busy || mutableBrowser.value != null || !visible) return
         val last = data.updated.optLong(category.wire)
-        if (last > 0 && System.currentTimeMillis() - last >= 300000) send("refresh")
+        val now = System.currentTimeMillis()
+        val rotationDue = currentItems().any { item ->
+            val boundary = if (item.isTeaser) item.start else item.end
+            boundary != null && last < boundary && boundary <= now
+        }
+        if (last > 0 && (rotationDue || now - last >= 300000)) send("refresh")
     }
     fun webMessage(data: JSONObject, origin: String, main: Boolean, reply: (JSONObject) -> Unit) = coordinator?.onWebMessage(data, origin, main, reply)
     fun navigation(url: String) { coordinator?.onNavigation(url) }

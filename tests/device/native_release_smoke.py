@@ -103,7 +103,7 @@ def run_checks(args):
     flags = next((line.strip() for line in info.splitlines() if line.strip().startswith("flags=[")), None)
     if flags is None or "DEBUGGABLE" in flags:
         raise AssertionError("Requires the installed non-debuggable release payload")
-    if "versionName=" + args.expected_version not in info:
+    if not re.search(r"^\s*versionName=" + re.escape(args.expected_version) + r"\s*$", info, re.MULTILINE):
         raise AssertionError("Unexpected app version")
     device.run("shell", "am", "start", "-n", PACKAGE + "/.MainActivity")
     root = device.ready()
@@ -123,7 +123,7 @@ def run_checks(args):
                    str((x1 + x2) // 2), str(y1 + 20), "400")
         root = device.artwork()
         device.capture(category + "-artwork", root)
-        result["categories"][category] = {"readCompleted": True, "visibleArtworkLoaded": True}
+        result["categories"][category] = {"catalogueIdle": True, "visibleArtworkLoaded": True}
     for panel, title in (("account", "账号与设置"), ("history", "领取记录")):
         device.tap(root, panel)
         root = device.tree()

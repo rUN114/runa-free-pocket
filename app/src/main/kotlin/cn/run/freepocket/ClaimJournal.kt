@@ -198,6 +198,7 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
         if (stage !in listOf("product", "submit")) throw JSONException("领取步骤无法识别")
         val entry = entry(key)!!
         if (entry.optBoolean("pageCheck")) throw JSONException("必须先完成官方商品页核实")
+        if (stage == "submit" && !entry.optBoolean("productAuthorized")) throw JSONException("必须先确认商品入口")
         if (entry.optBoolean(stage + "Authorized")) throw JSONException("此领取步骤已处理，请先核实订单")
         val current = current()!!
         val reservation = reservationKey(entry)
@@ -247,11 +248,12 @@ internal class ClaimJournal @Throws(JSONException::class) constructor(json: Stri
         val current = current()!!
         val reservation = reservationKey(entry)
         if (status == "owned") {
-            val claimed = current.getString("id") == reservations.optString(reservation)
+            val claimed = entry.optBoolean("submitAuthorized") && current.getString("id") == reservations.optString(reservation)
             reservations.remove(reservation)
             update(entry, if (claimed) "claimed" else "owned", reason)
         } else if (reservations.has(reservation)) {
-            update(entry, "uncertain", "订单结果待核实；请同步或在官网查看，未自动重下单")
+            update(entry, "uncertain", if (status == "pageOwned") reason
+                else "订单结果待核实；请同步或在官网查看，未自动重下单")
         } else {
             update(entry, if (status == "expired") "skipped" else "failed", reason)
         }

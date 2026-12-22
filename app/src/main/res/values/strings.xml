@@ -7,6 +7,8 @@
     <string name="verify_result">核实结果</string>
     <string name="skip_item">跳过此项</string>
     <string name="network_diagnostics">网络诊断</string>
+    <string name="open_system_browser">系统浏览器</string>
+    <string name="system_browser_missing">未找到可打开官网的浏览器。</string>
     <string name="diagnostics_title">连接诊断</string>
     <string name="diagnostics_loading">正在检查 Fab、Epic 登录和结算域名…</string>
     <string name="diagnostics_intro">只检查系统 HTTPS 连接，不发送账号 Cookie；不代表 WebView 登录或领取成功。\n</string>

@@ -2,11 +2,14 @@ package cn.run.freepocket.web
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
@@ -49,6 +52,7 @@ class OfficialBrowserController(
     private val status = TextView(activity)
     private val address = TextView(activity)
     private val retry: Button
+    private val systemBrowser: Button
     private var webView: WebView? = null
     private var request: BrowserRequest? = null
     private var scriptHandler: ScriptHandler? = null
@@ -86,6 +90,18 @@ class OfficialBrowserController(
         panel.addView(controls)
         val diagnostics = LinearLayout(activity)
         addButton(diagnostics, R.string.network_diagnostics) { diagnose() }
+        systemBrowser = addButton(diagnostics, R.string.open_system_browser) {
+            val current = request ?: return@addButton
+            if (current.mode !in setOf("browse", "check", "claim")) return@addButton
+            val url = current.url
+            if (!BrowserPagePolicy.canStartRequest(url)) return@addButton
+            try {
+                onBack()
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: ActivityNotFoundException) {
+                android.widget.Toast.makeText(activity, R.string.system_browser_missing, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         panel.addView(diagnostics)
     }
 
@@ -109,6 +125,7 @@ class OfficialBrowserController(
         }
         disposePage(clearCache = false)
         request = next
+        systemBrowser.visibility = if (next.mode in setOf("browse", "check", "claim")) View.VISIBLE else View.GONE
         retried = false
         val page = createPage(next.id, generation) ?: return
         webView = page

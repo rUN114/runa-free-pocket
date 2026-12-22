@@ -30,7 +30,7 @@ object CatalogRules {
                         if (discount !is Number || discount.toDouble() != 0.0) continue
                         val start = promotionDate(offer.opt("startDate")) ?: continue
                         val end = promotionDate(offer.opt("endDate")) ?: continue
-                        if (now < end) offers.add(start to end)
+                        if (start < end && now < end) offers.add(start to end)
                     }
                 }
             }
@@ -39,7 +39,6 @@ object CatalogRules {
             val upcoming = promotion.first > now
             val price = item.optJSONObject("price")?.optJSONObject("totalPrice")
             val discountPrice = price?.opt("discountPrice")
-            if (!upcoming && (discountPrice !is Number || discountPrice.toDouble() != 0.0)) continue
 
             val mappings = item.optionalArray("offerMappings")
             var slug = ""
@@ -52,13 +51,24 @@ object CatalogRules {
             }
             if (slug.isEmpty()) slug = item.optJSONObject("catalogNs")?.optionalArray("mappings")
                 ?.optJSONObject(0)?.text("pageSlug").orEmpty()
-            if (slug.isEmpty()) slug = item.text("productSlug")
-            if (slug.isEmpty()) slug = item.text("urlSlug")
+            val product = (item.opt("productSlug") as? String)?.trim().orEmpty()
+            val unrevealedTitle = item.text("title").startsWith("Mystery Game", ignoreCase = true) ||
+                item.text("title").startsWith("神秘游戏")
+            val vault = item.text("urlSlug").contains("mysterygame", ignoreCase = true) ||
+                unrevealedTitle ||
+                item.optJSONArray("categories")?.let { categories ->
+                    (0 until categories.length()).any { categories.optJSONObject(it)?.optString("path") == "freegames/vaulted" }
+                } == true
+            if (slug.isEmpty() && product != "[]") slug = product
+            val teaser = vault && (slug.isBlank() || slug == "[]" || unrevealedTitle || upcoming)
+            if (!teaser && !upcoming && (discountPrice !is Number || discountPrice.toDouble() != 0.0)) continue
+            if (slug.isEmpty() && !vault && product != "[]" && item.opt("productSlug") !is JSONArray)
+                slug = item.text("urlSlug")
             val id = item.text("id")
             val namespace = item.text("namespace")
             val title = item.text("title")
-            if (slug.isEmpty() || id.isEmpty() || namespace.isEmpty() || title.isEmpty()) continue
-            if (!slug.matches(Regex("^[a-zA-Z0-9_-]+$"))) throw JSONException("商品地址无效")
+            if (id.isEmpty() || namespace.isEmpty() || title.isEmpty() || (!teaser && slug.isEmpty())) continue
+            if (!teaser && !slug.matches(Regex("^[a-zA-Z0-9_-]+$"))) throw JSONException("商品地址无效")
 
             val identities = mutableListOf<CatalogIdentity>()
             val catalogItems = item.optionalArray("items")
@@ -87,20 +97,22 @@ object CatalogRules {
                 if (url.isNotEmpty() && type in listOf("featuredMedia", "GalleryImage", "Screenshot")) screenshots.add(url)
             }
             result.add(CatalogItem(
-                key = "pc:$namespace:$id",
+                key = if (teaser) "teaser:$namespace:$id" else "pc:$namespace:$id",
                 category = Category.PC,
-                title = title,
-                url = "https://store.epicgames.com/en-US/p/$slug",
+                vault = vault,
+                title = if (teaser) "神秘游戏" else title,
+                url = if (teaser) "https://store.epicgames.com/zh-CN/free-games" else "https://store.epicgames.com/en-US/p/$slug",
                 id = id,
                 namespace = namespace,
                 start = promotion.first,
                 end = promotion.second,
-                availability = if (upcoming) Availability.UPCOMING else Availability.ACTIVE,
-                catalogItems = identities,
-                originalPrice = price?.optJSONObject("fmtPrice")?.text("originalPrice").orEmpty(),
+                availability = if (upcoming || teaser) Availability.UPCOMING else Availability.ACTIVE,
+                // Vault promotions reuse the same placeholder entitlement across different games.
+                catalogItems = if (vault) emptyList() else identities,
+                originalPrice = if (vault) "" else price?.optJSONObject("fmtPrice")?.text("originalPrice").orEmpty(),
                 description = item.text("description").replace(Regex("<[^>]*>"), " ")
                     .replace(Regex("\\s+"), " ").trim().take(3000),
-                publisher = item.optJSONObject("seller")?.text("name").orEmpty(),
+                publisher = if (vault) "" else item.optJSONObject("seller")?.text("name").orEmpty(),
                 cover = wideCover.ifEmpty { cover },
                 screenshots = screenshots.toList()
             ))
@@ -161,7 +173,7 @@ object CatalogRules {
     }
 
     fun claimableNow(item: CatalogItem, now: Long): Boolean =
-        claimableNow(item.status, item.availability, item.start, item.end, now)
+        !item.isTeaser && claimableNow(item.status, item.availability, item.start, item.end, now)
 
     fun claimableNow(status: Ownership, availability: Availability, start: Long?, end: Long?, now: Long): Boolean {
         if (status == Ownership.OWNED || status == Ownership.EXPIRED || availability == Availability.EXPIRED) return false
@@ -172,6 +184,7 @@ object CatalogRules {
 
     fun availabilityAt(item: CatalogItem, now: Long): Availability {
         if (item.end != null && item.end <= now) return Availability.EXPIRED
+        if (item.isTeaser) return Availability.UPCOMING
         if (item.start != null) return if (item.start > now) Availability.UPCOMING else Availability.ACTIVE
         return item.availability
     }

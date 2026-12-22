@@ -10,6 +10,7 @@ import cn.run.freepocket.R
 import cn.run.freepocket.databinding.NativePanelBinding
 import cn.run.freepocket.model.Category
 import cn.run.freepocket.model.FabTier
+import cn.run.freepocket.model.SUPPORTED_COUNTRIES
 import java.util.Locale
 
 internal class AccountPanel(private val binding: NativePanelBinding, private val onAction: (PocketAction) -> Unit) {
@@ -42,7 +43,7 @@ internal class AccountPanel(private val binding: NativePanelBinding, private val
             addView(country, LinearLayout.LayoutParams(-1, -2))
             addAction(context.getString(R.string.native_save_country), !state.busy) {
                 val value = country.text.toString().trim().uppercase(Locale.ROOT)
-                if (value.matches(Regex("[A-Z]{2}"))) onAction(PocketAction.CountryChanged(value))
+                if (value in SUPPORTED_COUNTRIES) onAction(PocketAction.CountryChanged(value))
                 else country.error = context.getString(R.string.native_country_error)
             }
             addText(context.getString(R.string.native_fab_tier), heading = true)

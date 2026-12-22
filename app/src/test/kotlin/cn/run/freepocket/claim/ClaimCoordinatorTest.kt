@@ -21,6 +21,78 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClaimCoordinatorTest {
+    @Test fun epicCheckoutCannotSkipProductPermit() = runTest {
+        val f = Fixture(this)
+        f.beginClaim()
+        val replies = mutableListOf<JSONObject>()
+        f.coordinator.onWebMessage(f.actionReady().put("stage", "submit").put("path", "/checkout"), STORE, false, replies::add)
+        assertTrue(replies.isEmpty())
+        assertFalse(f.backend.journal.entry(KEY)!!.optBoolean("submitAuthorized"))
+        f.coordinator.close()
+    }
+
+    @Test fun pageLibraryLabelAfterProductNeedsNewAccountEvidence() = runTest {
+        val f = Fixture(this)
+        f.beginClaim()
+        f.coordinator.onWebMessage(f.actionReady(), STORE, true) {}
+        val reads = f.backend.epic.reads
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id)
+            .put("type", "result").put("status", "owned"), STORE, true) {}
+        runCurrent()
+        assertTrue(f.backend.epic.reads > reads)
+        assertEquals("uncertain", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertEquals(1, JSONObject(f.backend.journal.serialize()).getJSONObject("reservations").length())
+        f.coordinator.close()
+    }
+
+    @Test fun revealedVaultUsesExactProductPageAndNeverTheSharedEntitlement() = runTest {
+        val f = Fixture(this)
+        f.backend.vault = true
+        f.coordinator.command(claimCommand())
+        runCurrent()
+        assertEquals(0, f.backend.epic.reads)
+        assertEquals("check", f.browser!!.mode)
+        assertEquals(item().url, f.browser!!.url)
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id)
+            .put("type", "result").put("status", "unowned"), STORE, true) {}
+        assertEquals("claim", f.browser!!.mode)
+        val replies = mutableListOf<JSONObject>()
+        f.coordinator.onWebMessage(f.actionReady(), STORE, true, replies::add)
+        f.coordinator.onWebMessage(f.actionReady().put("stage", "submit").put("path", "/checkout"), STORE, false, replies::add)
+        assertEquals(listOf("product"), replies.map { it.getString("stage") })
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id).put("type", "checkoutComplete"), STORE, true) {}
+        assertEquals("check", f.browser!!.mode)
+        f.coordinator.onWebMessage(JSONObject().put("nonce", f.browser!!.id).put("type", "result")
+            .put("status", "owned"), STORE, true) {}
+        assertEquals("uncertain", f.backend.journal.entry(KEY)!!.getString("status"))
+        assertEquals("unknown", f.backend.items.getJSONObject(0).getString("status"))
+        assertTrue(f.coordinator.message.contains("官网显示"))
+        f.coordinator.close()
+    }
+
+    @Test fun vaultStartupKeepsDirectoryVisibleAndOnlyExplicitSyncOpensProductPage() = runTest {
+        val f = Fixture(this)
+        f.backend.vault = true
+        f.coordinator.start()
+        runCurrent()
+        assertFalse(f.coordinator.busy)
+        assertNull(f.browser)
+        assertEquals(0, f.backend.epic.reads)
+        f.coordinator.command(JSONObject().put("action", "check").put("category", "pc"))
+        runCurrent()
+        assertEquals("check", f.browser!!.mode)
+        assertEquals(item().url, f.browser!!.url)
+        assertEquals(0, f.backend.epic.reads)
+        f.coordinator.close()
+    }
+
+    @Test fun unsupportedRegionShowsFeedbackWithoutChangingCountry() = runTest {
+        val f = Fixture(this)
+        f.coordinator.command(JSONObject().put("action", "country").put("country", "ZZ"))
+        assertEquals("CN", f.backend.country)
+        assertTrue(f.coordinator.message.contains("不支持"))
+        f.coordinator.close()
+    }
     @Test fun initialBrowserPresentationDoesNotMasqueradeAsAWebResponse() = runTest {
         val backend = FakeBackend()
         val statuses = mutableListOf<String>()
@@ -295,10 +367,12 @@ class ClaimCoordinatorTest {
         override val epic = FakeEpic()
         var canSave = true
         var fetches = 0
+        var vault = false
         override suspend fun fetchPcPromotions(country: String): String {
             fetches++
             return JSONObject().put("data", JSONObject().put("Catalog", JSONObject().put("searchStore", JSONObject().put("elements", JSONArray().put(
             JSONObject().put("id", "offer").put("namespace", "ns").put("title", "Game").put("productSlug", "game")
+                .put("urlSlug", if (vault) "holidaysale-mysterygame4-2026" else "game")
                 .put("items", JSONArray().put(JSONObject().put("namespace", "ns").put("id", "entitlement")))
                 .put("price", JSONObject().put("totalPrice", JSONObject().put("discountPrice", 0)))
                 .put("promotions", JSONObject().put("promotionalOffers", JSONArray().put(JSONObject().put("promotionalOffers", JSONArray().put(JSONObject()

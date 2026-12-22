@@ -8,6 +8,13 @@ import native_release_smoke as smoke
 
 
 class ReleaseSmokeReportTest(unittest.TestCase):
+    def test_version_suffix_is_not_accepted(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(adb="adb", serial="fixture", output=None, timeout=1, expected_version="1.1.6")
+        with patch.object(smoke.Device, "run", return_value=b"flags=[ HAS_CODE ]\nversionName=1.1.60\n"):
+            with self.assertRaisesRegex(AssertionError, "Unexpected app version"):
+                smoke.run_checks(args)
+
     def test_failed_rerun_replaces_old_success_summary(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)

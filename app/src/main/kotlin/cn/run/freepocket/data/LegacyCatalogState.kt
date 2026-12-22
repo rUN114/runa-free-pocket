@@ -19,7 +19,7 @@ internal object LegacyCatalogState {
             item.ownershipAccount == account.optString("accountId")
 
     fun claimableNow(item: JSONObject, now: Long): Boolean = try {
-        CatalogRules.claimableNow(Ownership.fromWire(item.optString("status", "unknown")),
+        !item.optString("key").startsWith("teaser:") && CatalogRules.claimableNow(Ownership.fromWire(item.optString("status", "unknown")),
             Availability.fromWire(item.optString("availability", "active")),
             parseCatalogTime(item.opt("start"), "开始时间"), parseCatalogTime(item.opt("end"), "结束时间"), now)
     } catch (_: JSONException) {

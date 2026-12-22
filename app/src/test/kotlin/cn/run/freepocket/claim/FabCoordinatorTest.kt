@@ -375,7 +375,7 @@ class FabCoordinatorTest {
         f.discover()
         f.ownership(owned = true)
         assertEquals(null, f.browser)
-        assertEquals("claimed", f.entry().getString("status"))
+        assertEquals("owned", f.entry().getString("status"))
         assertEquals(1, f.replies.size)
         assertEquals(0, f.reservations().length())
         f.coordinator.close()
