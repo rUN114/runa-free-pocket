@@ -56,9 +56,9 @@ Windows 路径含撇号时，JDK 的测试参数文件可能无法解析类路�
 
 新依赖限于原生列表、生命周期、ViewModel与协程；没有加入Compose、Hilt、Room、通用网络库或字体包。品牌与组件规范见 [DESIGN.md](DESIGN.md)，原图和来源见 [品牌说明](docs/BRANDING.md)。
 
-## 历史正式版
+## 正式版与历史版本
 
-[公开 Releases](https://github.com/rUN114/runa-free-pocket/releases/latest) 仍对应旧版，不能把其APK当作本分支原生版。
+最新版原生界面 APK 可从 [最新正式版](https://github.com/rUN114/runa-free-pocket/releases/latest) 下载，历史版本见 [全部 Releases](https://github.com/rUN114/runa-free-pocket/releases)。
 
 ## 1.0.0 验证范围
 
