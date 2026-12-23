@@ -31,7 +31,8 @@ jobs:
         with:
           # When pr-mode is set to true, Qodana analyzes only the files that have been changed
           pr-mode: false
-          use-caches: true
+          # Cached IDE models can reference Android SDKs from a previous container.
+          use-caches: false
           post-pr-comment: true
           use-annotations: true
           # Upload Qodana results (SARIF, other artifacts, logs) as an artifact to the job
