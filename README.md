@@ -25,7 +25,7 @@
 
 ## 开发
 
-使用 Android Studio 打开本目录。生产 Kotlin 位于 app/src/main/kotlin/cn/run/freepocket，XML 位于 app/src/main/res。JDK 17+、Android SDK Platform 35、AGP 9.0.0（内置 Kotlin）、Gradle 9.8.2 Wrapper，固定官方 SHA256。
+使用 Android Studio 打开本目录。生产 Kotlin 位于 app/src/main/kotlin/cn/run/freepocket，XML 位于 app/src/main/res。JDK 17+、Android SDK Platform 36、AGP 9.4.1（内置 Kotlin）、Gradle 9.9.4 Wrapper，固定官方 SHA256。
 
 ~~~powershell
 # local.properties 示例：sdk.dir=D\:/Android/Sdk

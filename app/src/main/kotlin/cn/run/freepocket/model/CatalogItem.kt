@@ -117,7 +117,8 @@ private fun JSONObject.text(name: String): String = if (isNull(name)) "" else ge
 
 /** Dates cross the cache and official-page JSON boundary as either epoch milliseconds or ISO text. */
 internal fun parseCatalogTime(value: Any?, label: String): Long? {
-    if (value == null || value === JSONObject.NULL || value == "") return null
+    if (value === null || value === JSONObject.NULL) return null
+    if (value is String && value.isEmpty()) return null
     if (value is Number && value.toDouble().isFinite()) return value.toLong()
     if (value is String) {
         try {

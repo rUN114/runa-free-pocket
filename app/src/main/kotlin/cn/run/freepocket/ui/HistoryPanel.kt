@@ -33,6 +33,7 @@ internal class HistoryPanel(private val binding: NativePanelBinding, private val
             selectedId = state.history[selected].id
             val selector = Spinner(context).apply {
                 minimumHeight = context.dp(48)
+                setPopupBackgroundResource(R.color.native_surface)
                 contentDescription = context.getString(R.string.native_history_title)
                 adapter = ArrayAdapter(context, R.layout.native_history_option, state.history.mapIndexed { index, run ->
                     context.getString(if (index == 0) R.string.native_history_latest else R.string.native_history_old,

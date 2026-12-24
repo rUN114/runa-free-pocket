@@ -41,6 +41,7 @@ internal class NativeImageLoader(context: Context) {
         val binding = Any()
         image.tag = binding
         image.setImageDrawable(null)
+        image.visibility = View.INVISIBLE
         image.contentDescription = description
         status.visibility = View.VISIBLE
         status.text = image.context.getString(if (url.isBlank()) R.string.native_image_missing else R.string.native_image_loading)
@@ -55,7 +56,12 @@ internal class NativeImageLoader(context: Context) {
             return
         }
         val key = registered.toUri().lastPathSegment ?: return
-        memory.get(key)?.let { bitmap -> image.setImageBitmap(bitmap); status.visibility = View.GONE; return }
+        memory.get(key)?.let { bitmap ->
+            image.setImageBitmap(bitmap)
+            image.visibility = View.VISIBLE
+            status.visibility = View.GONE
+            return
+        }
         jobs[image] = scope.launch {
             try {
                 val bitmap = withContext(Dispatchers.IO) {
@@ -71,6 +77,7 @@ internal class NativeImageLoader(context: Context) {
                 memory.put(key, bitmap)
                 if (image.tag === binding) {
                     image.setImageBitmap(bitmap)
+                    image.visibility = View.VISIBLE
                     status.visibility = View.GONE
                 }
             } catch (cancelled: CancellationException) {

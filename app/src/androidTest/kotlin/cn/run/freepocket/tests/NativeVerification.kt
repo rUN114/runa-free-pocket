@@ -56,6 +56,7 @@ class NativeVerification : Instrumentation() {
                 "inspect" -> inspect()
                 "fixture" -> fixture()
                 "browserFixture" -> browserFixture()
+                "rendererGoneFixture" -> rendererGoneFixture()
                 "timeoutFixture" -> timeoutFixture()
                 "uiReview" -> NativeUiReviewChecks.run(this, launch(true))
                 "recoverySeed" -> NativeDeviceRecoveryChecks.seed(this)
@@ -201,6 +202,30 @@ class NativeVerification : Instrumentation() {
         write("fixture.json",screens.put("uiActionsChecked",true).put("cachedArtworkDecoded",true)
             .put("widthDp",host.resources.configuration.screenWidthDp).put("fontScale",host.resources.configuration.fontScale).toString(2))
         onMain { ui.close(); host.finish() }
+    }
+
+    private fun rendererGoneFixture() {
+        val host = launch(true)
+        val failure = java.util.concurrent.atomic.AtomicReference<Pair<String, String>>()
+        lateinit var browser: OfficialBrowserController
+        try {
+            onMain {
+                browser = OfficialBrowserController(host, { _, _, _, _ -> error("Unexpected page message") },
+                    {}, {}, {}, {}, { id, reason -> failure.set(id to reason) })
+                host.setContentView(browser.view)
+                browser.show(BrowserRequest("renderer-fixture", "https://store.epicgames.com/p/fixture",
+                    "Renderer fixture", Category.PC, "check", 1, 1, autoRetryAllowed = false))
+                val web = views(browser.view).filterIsInstance<WebView>().single()
+                web.stopLoading()
+                // Android's documented test URL terminates only this diagnostic WebView renderer.
+                web.loadUrl("chrome://crash")
+            }
+            await(15000, "Renderer loss did not reach the browser failure callback") { failure.get() != null }
+            check(failure.get() == ("renderer-fixture" to host.getString(R.string.browser_renderer_gone)))
+            check(onMain { !browser.isForeground && views(browser.view).none { it is WebView } })
+        } finally {
+            onMain { browser.close(); host.finish() }
+        }
     }
 
     private fun browserFixture() {
