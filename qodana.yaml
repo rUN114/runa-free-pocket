@@ -48,4 +48,4 @@ failureConditions:
 #    failOnUnknown: false
 
 #Specify Qodana linter for analysis (Applied in CI/CD pipeline)
-linter: jetbrains/qodana-jvm-android:2026.2
+linter: jetbrains/qodana-jvm-android:2026.3

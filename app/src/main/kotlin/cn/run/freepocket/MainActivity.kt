@@ -49,7 +49,6 @@ class MainActivity : ComponentActivity() {
             onSkip = model::browserSkip, onNavigation = model::navigation,
             onFailure = model::browserFailed)
         val root = FrameLayout(this)
-        root.setBackgroundColor(getColor(R.color.native_background))
         root.addView(nativeUi.view, FrameLayout.LayoutParams(-1, -1))
         root.addView(browser.view, FrameLayout.LayoutParams(-1, -1))
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->

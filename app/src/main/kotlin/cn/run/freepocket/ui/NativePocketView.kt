@@ -34,7 +34,6 @@ internal class NativePocketView(context: Context, private val onAction: (PocketA
     private enum class Screen { CATALOG, DETAIL, ACCOUNTS, HISTORY }
 
     init {
-        root.setBackgroundColor(themed.getColor(R.color.native_background))
         root.addView(main.root, FrameLayout.LayoutParams(-1, -1))
         val grid = GridLayoutManager(themed, if (context.resources.configuration.screenWidthDp >= 600) 2 else 1)
         grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
@@ -59,7 +58,7 @@ internal class NativePocketView(context: Context, private val onAction: (PocketA
             button.accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = "android.app.ActionBar\$Tab"
+                    info.className = $$"android.app.ActionBar$Tab"
                     info.isSelected = host.isSelected
                 }
             }

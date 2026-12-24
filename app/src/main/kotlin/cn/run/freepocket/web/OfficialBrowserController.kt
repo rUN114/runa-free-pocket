@@ -9,10 +9,10 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -23,6 +23,8 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -65,7 +67,7 @@ class OfficialBrowserController(
     private var diagnosticDialog: AlertDialog? = null
 
     val view: View get() = panel
-    val isForeground: Boolean get() = panel.visibility == View.VISIBLE
+    val isForeground: Boolean get() = panel.isVisible
 
     init {
         panel.orientation = LinearLayout.VERTICAL
@@ -97,7 +99,7 @@ class OfficialBrowserController(
             if (!BrowserPagePolicy.canStartRequest(url)) return@addButton
             try {
                 onBack()
-                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                activity.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
             } catch (_: ActivityNotFoundException) {
                 android.widget.Toast.makeText(activity, R.string.system_browser_missing, android.widget.Toast.LENGTH_LONG).show()
             }
@@ -149,10 +151,12 @@ class OfficialBrowserController(
         }
     }
 
-    fun hide() {
-        disposePage(clearCache = false)
+    fun hide() = hide(rendererGone = false)
+
+    private fun hide(rendererGone: Boolean) {
+        disposePage(clearCache = false, rendererGone = rendererGone)
         panel.visibility = View.GONE
-        CookieManager.getInstance().flush()
+        if (!rendererGone) CookieManager.getInstance().flush()
     }
 
     fun setStatus(message: String, requestId: String? = null) {
@@ -202,6 +206,7 @@ class OfficialBrowserController(
     private fun createPage(id: String, token: Long): WebView? {
         val page = WebView(activity)
         page.settings.apply {
+            // Official sign-in and checkout require scripts. The app bridge is restricted to store origins.
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
@@ -234,6 +239,14 @@ class OfficialBrowserController(
 
             override fun onPageFinished(view: WebView, url: String) {
                 if (isCurrent(page, id, token)) navigation++
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (isCurrent(view, id, token)) {
+                    hide(rendererGone = true)
+                    onFailure(id, activity.getString(R.string.browser_renderer_gone))
+                }
+                return true
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
@@ -311,7 +324,7 @@ class OfficialBrowserController(
         })
     }
 
-    private fun disposePage(clearCache: Boolean) {
+    private fun disposePage(clearCache: Boolean, rendererGone: Boolean = false) {
         generation++
         navigation++
         request = null
@@ -319,15 +332,17 @@ class OfficialBrowserController(
         readStatus.clear()
         diagnosticDialog?.dismiss()
         diagnosticDialog = null
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) scriptHandler?.remove()
+        if (!rendererGone && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) scriptHandler?.remove()
         scriptHandler = null
         val old = webView ?: return
         webView = null
-        old.stopLoading()
         panel.removeView(old)
-        if (clearCache) {
-            old.clearHistory()
-            old.clearCache(true)
+        if (!rendererGone) {
+            old.stopLoading()
+            if (clearCache) {
+                old.clearHistory()
+                old.clearCache(true)
+            }
         }
         old.destroy()
     }

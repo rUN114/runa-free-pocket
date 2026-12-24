@@ -6,7 +6,7 @@
 
 ## 常规检查
 
-需要 JDK 17+ 和 Android SDK 35。`tests/run-tests.ps1` 执行 JavaScript 检查，拥有凭证分页检查在 Gradle 单元测试中；Gradle 默认的单元测试变体为 Release。本机命令行构建需 `GRADLE_USER_HOME=D:\Android\Gradle`（默认用户目录的 9.8.2 发行包不完整）。
+需要 JDK 17+ 和 Android SDK 36。`tests/run-tests.ps1` 执行 JavaScript 检查，拥有凭证分页检查在 Gradle 单元测试中；Gradle 默认的单元测试变体为 Release。本机命令行构建需 `GRADLE_USER_HOME=D:\Android\Gradle`（本机统一使用该目录保存 Gradle 发行包和依赖缓存）。
 
 ```powershell
 ./tests/run-tests.ps1
