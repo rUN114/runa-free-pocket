@@ -209,5 +209,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun browserRetry() { coordinator?.retry() }
     fun browserSkip() { coordinator?.skip() }
     fun sessionCleared(success: Boolean) { mutableClearSession.value = false; coordinator?.onSessionCleared(success) }
-    override fun onCleared() { coordinator?.close(); super.onCleared() }
+    override fun onCleared() {
+        coordinator?.close()
+    }
 }
